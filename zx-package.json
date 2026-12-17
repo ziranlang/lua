@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "name": "ziran/lua",
+  "license": "BSD-3-Clause",
+  "description": "Lua language semantics for ZX programs: numeric coercions and standard library entries.",
+  "dependencies": {},
+  "entries": {
+    "lua": {
+      "source": "lua.c",
+      "kind": "library"
+    }
+  },
+  "assets": [
+    "LICENSE"
+  ]
+}
