@@ -420,9 +420,10 @@ static unsigned format_number(double number, char *out) {
   for (int step = 0; step < exponent; step++) {
     uint32_t carry = 0;
     for (unsigned j = 0; j < count; j++) {
-      uint32_t value = limbs[j] * 2u + carry;
-      limbs[j] = value % 1000000000u;
-      carry = value / 1000000000u;
+      /* A limb reaches 999,999,999, so the product exceeds 32 bits. */
+      uint64_t value = (uint64_t)limbs[j] * 2u + carry;
+      limbs[j] = (uint32_t)(value % 1000000000u);
+      carry = (uint32_t)(value / 1000000000u);
     }
     if (carry) {
       limbs[count++] = carry;
@@ -431,9 +432,9 @@ static unsigned format_number(double number, char *out) {
   for (int step = 0; step < -exponent; step++) {
     uint32_t carry = 0;
     for (unsigned j = 0; j < count; j++) {
-      uint32_t value = limbs[j] * 5u + carry;
-      limbs[j] = value % 1000000000u;
-      carry = value / 1000000000u;
+      uint64_t value = (uint64_t)limbs[j] * 5u + carry;
+      limbs[j] = (uint32_t)(value % 1000000000u);
+      carry = (uint32_t)(value / 1000000000u);
     }
     if (carry) {
       limbs[count++] = carry;
@@ -623,8 +624,9 @@ static void list_free(List *list) {
 
 /* The item count of a result pack; anything else counts as none. */
 static double pack_length(zx_value value) {
-  zx_value length = zxv_sequence_length(value);
-  return is_kind(length, T_NUMBER) ? zxv_as_number(length) : 0.0;
+  /* The sequence length refuses packs, since ordinary Lua code must not
+     see them; the module itself counts items through the value length. */
+  return zxv_length(value);
 }
 
 /* Copies the argument array into a mallocated span and expands the trailing
@@ -1128,10 +1130,7 @@ static zx_value arith_entry(zx_value op_value, zx_value a, zx_value b,
 
 static zx_value unary_entry(zx_value op_value, zx_value a) {
   unsigned op = (unsigned)zxv_as_number(op_value);
-  if (op == 0 /* NOT */) {
-    return zxv_boolean(!truth(a));
-  }
-  if (op == 1 /* UNM */) {
+  if (op == 0 /* UNM */) {
     double x;
     if (tonumber(a, &x)) {
       return zxv_number(-x);
@@ -1143,6 +1142,9 @@ static zx_value unary_entry(zx_value op_value, zx_value a) {
       return fail("attempt to perform arithmetic on ", what, "", "");
     }
     return first(zxv_call2(handler, a, a));
+  }
+  if (op == 1 /* NOT */) {
+    return zxv_boolean(!truth(a));
   }
   if (op == 2 /* LEN */) {
     if (is_kind(a, T_STRING)) {
@@ -1457,7 +1459,7 @@ static zx_value select_entry(zx_value values, zx_value index_argument) {
 /* The engine interns text and byte strings by content, so normalizing the
  * literal returns the shared heap and repeated evaluations stay stable. */
 static zx_value literal_entry(zx_value text) {
-  return zxv_as_bytes(text);
+  return zxv_as_literal_bytes(text);
 }
 
 /* The numeric for loop coerces its start, limit and step like tonumber and
