@@ -621,6 +621,12 @@ static void list_free(List *list) {
   list->owned = 0;
 }
 
+/* The item count of a result pack; anything else counts as none. */
+static double pack_length(zx_value value) {
+  zx_value length = zxv_sequence_length(value);
+  return is_kind(length, T_NUMBER) ? zxv_as_number(length) : 0.0;
+}
+
 /* Copies the argument array into a mallocated span and expands the trailing
  * pack into fresh storage. */
 static List list_of(zx_value arguments) {
@@ -638,7 +644,7 @@ static List list_of(zx_value arguments) {
   list.fixed = length;
   list.total = length;
   if (length && zxv_is_pack(list.owned[length - 1])) {
-    double pack = zxv_length(list.owned[length - 1]);
+    double pack = pack_length(list.owned[length - 1]);
     if (pack >= 0.0 && pack <= 1000000.0) {
       list.fixed = length - 1;
       list.total = list.fixed + (unsigned)pack;
@@ -1373,7 +1379,7 @@ static zx_value table_entry(zx_value context, zx_value arguments) {
   zx_value *extra_owned = 0;
   zx_value last = array ? zxv_get(arguments, zxv_number((double)array)) : undefined();
   if (array && zxv_is_pack(last)) {
-    double pack = zxv_length(last);
+    double pack = pack_length(last);
     if (pack >= 0.0 && pack <= 1000000.0) {
       fixed = array - 1;
       extra_length = (unsigned)pack;
