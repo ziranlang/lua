@@ -815,7 +815,8 @@ static zx_value call_keep_entry(zx_value context, zx_value arguments) {
 }
 
 /* Builds the tail request [fn, arguments...] that the runner follows to
- * replace the calling frame. */
+ * replace the calling frame. The entry's name text rides at index one and
+ * is not an argument. */
 static zx_value tail_body(zx_value arguments) {
   List list = list_of(arguments);
   if (list.total < 1) {
@@ -823,10 +824,10 @@ static zx_value tail_body(zx_value arguments) {
     return fail("attempt to call a ", "value", "", "");
   }
   zx_value fn = list_item(list, 0);
-  unsigned count = list.total > 1 ? list.total - 1 : 0;
+  unsigned count = list.total > 2 ? list.total - 2 : 0;
   zx_value *items = malloc((count ? count : 1) * sizeof *items);
   for (unsigned i = 0; i < count; i++) {
-    items[i] = list_item(list, i + 1);
+    items[i] = list_item(list, i + 2);
   }
   zx_value span = array_of(items, count);
   free(items);
