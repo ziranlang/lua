@@ -1479,37 +1479,22 @@ static zx_value for_number(zx_value value, zx_value which_value) {
 }
 
 static void zx_module_init(void) {
-  zxv_export("for_number", zxv_callback(for_number),
-             "(value: any, which: number) => number");
-  zxv_export("index", zxv_callback(index_entry),
-             "(object: any, key: any, name: any) => any");
-  zxv_export("set_index", zxv_callback(set_index_entry),
-             "(object: any, key: any, value: any) => void");
-  zxv_export("arith", zxv_callback(arith_entry),
-             "(op: number, a: any, b: any, name_a: any, name_b: any) => any");
-  zxv_export("unary", zxv_callback(unary_entry), "(op: number, a: any) => any");
-  zxv_export("compare", zxv_callback(compare_entry),
-             "(op: number, a: any, b: any) => any");
-  zxv_export("test", zxv_callback(test_entry), "(value: any) => any");
-  zxv_export("literal", zxv_callback(literal_entry), "(text: any) => any");
-  zxv_export("select", zxv_callback(select_entry),
-             "(values: any, index: number) => any");
-  zxv_export("call", zxv_bind(call_entry, undefined()),
-             "(...args: any[]) => any");
-  zxv_export("call_keep", zxv_bind(call_keep_entry, undefined()),
-             "(...args: any[]) => any");
-  zxv_export("tail", zxv_bind(tail_entry, undefined()),
-             "(...args: any[]) => any");
-  zxv_export("method", zxv_bind(method_entry, undefined()),
-             "(...args: any[]) => any");
-  zxv_export("method_keep", zxv_bind(method_keep_entry, undefined()),
-             "(...args: any[]) => any");
-  zxv_export("method_tail", zxv_bind(method_tail_entry, undefined()),
-             "(...args: any[]) => any");
-  zxv_export("table", zxv_bind(table_entry, undefined()),
-             "(...args: any[]) => any");
-  zxv_export("values", zxv_bind(values_entry, undefined()),
-             "(...args: any[]) => any");
-  zxv_export("concat", zxv_bind(concat_entry, undefined()),
-             "(...args: any[]) => any");
+  zxv_export("for_number", zxv_callback(for_number));
+  zxv_export("index", zxv_callback(index_entry));
+  zxv_export("set_index", zxv_callback(set_index_entry));
+  zxv_export("arith", zxv_callback(arith_entry));
+  zxv_export("unary", zxv_callback(unary_entry));
+  zxv_export("compare", zxv_callback(compare_entry));
+  zxv_export("test", zxv_callback(test_entry));
+  zxv_export("literal", zxv_callback(literal_entry));
+  zxv_export("select", zxv_callback(select_entry));
+  zxv_export("call", zxv_bind(call_entry, undefined()));
+  zxv_export("call_keep", zxv_bind(call_keep_entry, undefined()));
+  zxv_export("tail", zxv_bind(tail_entry, undefined()));
+  zxv_export("method", zxv_bind(method_entry, undefined()));
+  zxv_export("method_keep", zxv_bind(method_keep_entry, undefined()));
+  zxv_export("method_tail", zxv_bind(method_tail_entry, undefined()));
+  zxv_export("table", zxv_bind(table_entry, undefined()));
+  zxv_export("values", zxv_bind(values_entry, undefined()));
+  zxv_export("concat", zxv_bind(concat_entry, undefined()));
 }
