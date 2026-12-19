@@ -11,9 +11,18 @@
 
 /* ZxValue type numbers, shared by every runner. */
 enum {
-  T_VOID = 0, T_NUMBER = 1, T_BOOLEAN = 2, T_STRING = 3, T_ARRAY = 4,
-  T_OBJECT = 5, T_FUNCTION = 6, T_NULL = 7, T_CELL = 8, T_USERDATA = 9,
-  T_TABLE = 10, T_PROMISE = 11
+  T_VOID = 0,
+  T_NUMBER = 1,
+  T_BOOLEAN = 2,
+  T_STRING = 3,
+  T_ARRAY = 4,
+  T_OBJECT = 5,
+  T_FUNCTION = 6,
+  T_NULL = 7,
+  T_CELL = 8,
+  T_USERDATA = 9,
+  T_TABLE = 10,
+  T_PROMISE = 11
 };
 
 /* The helpers cross a full image-function protocol per call (argument
@@ -148,9 +157,9 @@ static int truth(zx_value value) {
 
 /* Exact decimal powers of ten as doubles: 1e0 through 1e18, each exactly
  * representable and small enough for exact 64-bit scaling. */
-static const double decimal_powers[19] = {
-    1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,
-    1e9,  1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17};
+static const double decimal_powers[19] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,
+                                          1e7,  1e8,  1e9,  1e10, 1e11, 1e12, 1e13,
+                                          1e14, 1e15, 1e16, 1e17, 1e18};
 
 /* Correctly rounds a decimal of at most nineteen significant digits,
  * times a power of ten, to the nearest double. Small exponents scale the
@@ -203,6 +212,7 @@ static int lua_string_number(zx_value value, double *out) {
     }
     text[i] = (char)unit;
   }
+  text[length] = 0;
   /* Unsigned decimal integers of at most fifteen digits are exact. */
   if (length && length <= 15) {
     uint64_t integer = 0;
@@ -245,8 +255,8 @@ static int lua_string_number(zx_value value, double *out) {
     int saturated = 0;
     for (; (*hex >= '0' && *hex <= '9') || ((*hex | 32) >= 'a' && (*hex | 32) <= 'f');
          hex++) {
-      unsigned digit = *hex <= '9' ? (unsigned)(*hex - '0')
-                                   : (unsigned)((*hex | 32) - 'a' + 10);
+      unsigned digit =
+          *hex <= '9' ? (unsigned)(*hex - '0') : (unsigned)((*hex | 32) - 'a' + 10);
       if (integer > (UINT64_MAX - digit) / 16) {
         saturated = 1;
       } else {
@@ -307,7 +317,8 @@ static int lua_string_number(zx_value value, double *out) {
         }
       }
     }
-    if (!kept) {
+    /* A zero mantissa is valid when there was at least one digit. */
+    if (!kept && at == digits + 1 && *digits == '.') {
       return 0;
     }
     if (sticky) {
@@ -362,6 +373,7 @@ static unsigned format_number(double number, char *out) {
     double d;
     uint64_t u;
   } bits;
+
   bits.d = number;
   int negative = (int)(bits.u >> 63);
   if (number != number) {
@@ -599,65 +611,39 @@ static int tonumber(zx_value value, double *out) {
 
 /* Argument lists ----------------------------------------------------------*/
 
-/* The last call argument may be a result pack; single-value expressions
- * never hold packs, so expanding the trailing pack unconditionally matches
- * the compiler's ZX_LUA_EXPAND choice. Items borrow the argument array. */
+/* Borrow the original argument array and its optional final result pack.
+ * Both stay rooted in the caller until the last item has been consumed. */
 typedef struct {
-  const zx_value *values;
-  const zx_value *extra;
   unsigned fixed;
   unsigned total;
-  zx_value *owned;
 } List;
 
-static void list_free(List *list) {
-  free(list->owned);
-  list->owned = 0;
-}
-
-/* The item count of a result pack; anything else counts as none. */
-static double pack_length(zx_value value) {
-  /* The sequence length refuses packs, since ordinary Lua code must not
-     see them; the module itself counts items through the value length. */
-  return zxv_length(value);
-}
-
-/* Copies the argument array into a mallocated span and expands the trailing
- * pack into fresh storage. */
 static List list_of(zx_value arguments) {
-  List list = {0, 0, 0, 0, 0};
+  List list = {0, 0};
   double count = zxv_length(arguments);
   if (!(count >= 0.0) || count > 1000000.0) {
     return list;
   }
-  unsigned length = (unsigned)count;
-  list.owned = malloc((length ? length : 1) * sizeof *list.owned);
-  for (unsigned i = 0; i < length; i++) {
-    list.owned[i] = zxv_get(arguments, zxv_number((double)i));
-  }
-  list.values = list.owned;
-  list.fixed = length;
-  list.total = length;
-  if (length && zxv_is_pack(list.owned[length - 1])) {
-    double pack = pack_length(list.owned[length - 1]);
-    if (pack >= 0.0 && pack <= 1000000.0) {
-      list.fixed = length - 1;
-      list.total = list.fixed + (unsigned)pack;
-      unsigned extra_length = (unsigned)pack;
-      list.extra = malloc((extra_length ? extra_length : 1) *
-                          sizeof *list.extra);
-      for (unsigned i = 0; i < extra_length; i++) {
-        ((zx_value *)list.extra)[i] =
-            zxv_get(list.owned[length - 1], zxv_number((double)i));
+  list.fixed = list.total = (unsigned)count;
+  if (list.fixed) {
+    zx_value last = zxv_get(arguments, zxv_number(count - 1.0));
+    if (zxv_is_pack(last)) {
+      double length = zxv_length(last);
+      if (length >= 0.0 && length <= 1000000.0) {
+        list.fixed--;
+        list.total = list.fixed + (unsigned)length;
       }
     }
   }
   return list;
 }
 
-static zx_value list_item(List list, unsigned index) {
-  zx_value item = index < list.fixed ? list.values[index]
-                                     : list.extra[index - list.fixed];
+static zx_value list_item(zx_value arguments, unsigned fixed, unsigned index) {
+  if (index >= fixed) {
+    arguments = zxv_get(arguments, zxv_number((double)fixed));
+    index -= fixed;
+  }
+  zx_value item = zxv_get(arguments, zxv_number((double)index));
   return is_kind(item, T_NULL) ? undefined() : item;
 }
 
@@ -692,8 +678,7 @@ static zx_value table_record(zx_value table) {
     }
     key = zxv_get(entry, zxv_number(0.0));
     if (is_kind(key, T_STRING)) {
-      zxv_set(record, zxv_as_text(key),
-              zxv_as_text(zxv_get(entry, zxv_number(1.0))));
+      zxv_set(record, zxv_as_text(key), zxv_as_text(zxv_get(entry, zxv_number(1.0))));
     }
   }
 }
@@ -701,13 +686,9 @@ static zx_value table_record(zx_value table) {
 /* The body of a call: callable checks through __call chains, declared
  * parameter conversions, then the dispatch. Receiver dispatch follows the
  * ZX convention for host functions and keeps self as the first argument
- * for closures. Returns the raw result, packs included. */
-static zx_value call(zx_value fn, const zx_value *original, unsigned count,
-                     int receiver) {
-  zx_value *items = malloc((count ? count : 1) * sizeof *items);
-  for (unsigned i = 0; i < count; i++) {
-    items[i] = original[i];
-  }
+ * for closures. Takes ownership of the caller's mutable argument buffer
+ * and returns the raw result, packs included. */
+static zx_value call(zx_value fn, zx_value *items, unsigned count, int receiver) {
   for (int depth = 0; !is_kind(fn, T_FUNCTION); depth++) {
     zx_value handler = metamethod(fn, "__call");
     if (is_nothing(handler) || depth > 100) {
@@ -761,11 +742,10 @@ static zx_value call(zx_value fn, const zx_value *original, unsigned count,
 static zx_value call_body(zx_value arguments, int keep, int tail) {
   List list = list_of(arguments);
   if (list.total < 1) {
-    list_free(&list);
     return fail("attempt to call a ", "value", "", "");
   }
-  zx_value fn = list_item(list, 0);
-  zx_value name = list.total > 1 ? list_item(list, 1) : undefined();
+  zx_value fn = list_item(arguments, list.fixed, 0);
+  zx_value name = list.total > 1 ? list_item(arguments, list.fixed, 1) : undefined();
   /* Check a named call before the tail request leaves the source line. */
   if (tail && !is_kind(fn, T_FUNCTION)) {
     zx_value handler = metamethod(fn, "__call");
@@ -774,26 +754,21 @@ static zx_value call_body(zx_value arguments, int keep, int tail) {
     } else if (!is_nothing(name) && zxv_length(name) != 0.0) {
       char what[256];
       describe(name, fn, what);
-      list_free(&list);
       return fail("attempt to call ", what, "", "");
     }
   }
   unsigned count = list.total > 2 ? list.total - 2 : 0;
   zx_value *items = malloc((count ? count : 1) * sizeof *items);
   for (unsigned i = 0; i < count; i++) {
-    items[i] = list_item(list, i + 2);
+    items[i] = list_item(arguments, list.fixed, i + 2);
   }
   zx_value result;
   if (tail && is_kind(fn, T_FUNCTION) && !zxv_is_closure(fn)) {
     /* Lua keeps the caller's frame when the callee is a C function. */
     result = call(fn, items, count, 0);
-    list_free(&list);
-    free(items);
     return result;
   }
   result = call(fn, items, count, 0);
-  free(items);
-  list_free(&list);
   return keep ? result : first(result);
 }
 
@@ -813,18 +788,16 @@ static zx_value call_keep_entry(zx_value context, zx_value arguments) {
 static zx_value tail_body(zx_value arguments) {
   List list = list_of(arguments);
   if (list.total < 1) {
-    list_free(&list);
     return fail("attempt to call a ", "value", "", "");
   }
-  zx_value fn = list_item(list, 0);
+  zx_value fn = list_item(arguments, list.fixed, 0);
   unsigned count = list.total > 2 ? list.total - 2 : 0;
   zx_value *items = malloc((count ? count : 1) * sizeof *items);
   for (unsigned i = 0; i < count; i++) {
-    items[i] = list_item(list, i + 2);
+    items[i] = list_item(arguments, list.fixed, i + 2);
   }
   zx_value span = array_of(items, count);
   free(items);
-  list_free(&list);
   return zxv_tail_request(fn, span);
 }
 
@@ -851,55 +824,41 @@ static zx_value tail_entry(zx_value context, zx_value arguments) {
 static zx_value method_body(zx_value arguments, int keep, int tail) {
   List list = list_of(arguments);
   if (list.total < 2) {
-    list_free(&list);
     return fail("attempt to call a ", "value", "", "");
   }
-  zx_value object = list_item(list, 0);
-  zx_value name = list_item(list, 1);
+  zx_value object = list_item(arguments, list.fixed, 0);
+  zx_value name = list_item(arguments, list.fixed, 1);
   zx_value fn = index_value(object, name);
   if (is_nothing(fn)) {
     char text[200];
     copy_chars(name, text, sizeof text);
-    list_free(&list);
     return fail("attempt to call method '", text, "' (a nil", " value)");
   }
   unsigned count = list.total > 2 ? list.total - 2 : 0;
   zx_value *items = malloc((count + 1) * sizeof *items);
   items[0] = object;
   for (unsigned i = 0; i < count; i++) {
-    items[i + 1] = list_item(list, i + 2);
+    items[i + 1] = list_item(arguments, list.fixed, i + 2);
   }
   count++;
   zx_value result;
   if (tail && is_kind(fn, T_FUNCTION) && !zxv_is_closure(fn)) {
     result = call(fn, items, count, 1);
-    list_free(&list);
-    free(items);
     return result;
   }
   if (tail) {
     if (!is_kind(fn, T_FUNCTION) && is_nothing(metamethod(fn, "__call"))) {
       char what[256];
       describe(name, fn, what);
-      list_free(&list);
       free(items);
       return fail("attempt to call ", what, "", "");
     }
-    /* The tail request leads with the resolved method. */
-    zx_value *request = malloc(count * sizeof *request);
-    request[0] = fn;
-    for (unsigned i = 1; i < count; i++) {
-      request[i] = items[i];
-    }
-    zx_value span = array_of(request, count);
-    free(request);
+    /* tail_request prepends fn. The first argument must still be self. */
+    zx_value span = array_of(items, count);
     free(items);
-    list_free(&list);
     return zxv_tail_request(fn, span);
   }
   result = call(fn, items, count, 1);
-  free(items);
-  list_free(&list);
   return keep ? result : first(result);
 }
 
@@ -978,8 +937,7 @@ static zx_value index_named(zx_value object, zx_value key, zx_value name) {
       }
     } else if (type == T_PROMISE) {
       zx_value method = zxv_get(object, zxv_as_text(key));
-      return is_kind(method, T_FUNCTION) ? zxv_bind(promise_method, method)
-                                         : method;
+      return is_kind(method, T_FUNCTION) ? zxv_bind(promise_method, method) : method;
     } else if (sequence_of(object, &length)) {
       /* Named members (including a Buffer's own prototype) use normal ZX
        * lookup. Only numeric element access translates the index base. */
@@ -987,8 +945,7 @@ static zx_value index_named(zx_value object, zx_value key, zx_value name) {
         return zxv_get(object, zxv_as_text(key));
       }
       return sequence_item(object, key, length);
-    } else if (type == T_OBJECT ||
-               (type == T_USERDATA && zxv_is_accessor(object))) {
+    } else if (type == T_OBJECT || (type == T_USERDATA && zxv_is_accessor(object))) {
       if (!is_kind(key, T_STRING)) {
         return undefined();
       }
@@ -1026,8 +983,7 @@ static zx_value set_index_entry(zx_value object, zx_value key, zx_value value) {
     if (type == T_TABLE) {
       key = key_of(key);
       zx_value metatable = zxv_table_meta(object);
-      if (!is_kind(metatable, T_TABLE) ||
-          !is_nothing(zxv_table_get(object, key))) {
+      if (!is_kind(metatable, T_TABLE) || !is_nothing(zxv_table_get(object, key))) {
         zxv_table_set(object, key, value);
         return undefined();
       }
@@ -1036,13 +992,12 @@ static zx_value set_index_entry(zx_value object, zx_value key, zx_value value) {
         zxv_table_set(object, key, value);
         return undefined();
       }
-    } else if (type == T_OBJECT ||
-               (type == T_USERDATA && zxv_is_accessor(object) &&
-                !sequence_of(object, &length))) {
+    } else if (type == T_OBJECT || (type == T_USERDATA && zxv_is_accessor(object) &&
+                                    !sequence_of(object, &length))) {
       if (!is_kind(key, T_STRING)) {
         char buffer[64];
-        return fail("attempt to use a ", type_name(key, buffer),
-                    " key on a ZX record", "");
+        return fail("attempt to use a ", type_name(key, buffer), " key on a ZX record",
+                    "");
       }
       zxv_set(object, zxv_as_text(key), value);
       return undefined();
@@ -1080,8 +1035,8 @@ static zx_value set_index_entry(zx_value object, zx_value key, zx_value value) {
 static const char *const arith_events[6] = {"__add", "__sub", "__mul",
                                             "__div", "__mod", "__pow"};
 
-static zx_value arith_entry(zx_value op_value, zx_value a, zx_value b,
-                            zx_value name_a, zx_value name_b) {
+static zx_value arith_entry(zx_value op_value, zx_value a, zx_value b, zx_value name_a,
+                            zx_value name_b) {
   unsigned op = (unsigned)zxv_as_number(op_value);
   double x, y;
   if (tonumber(a, &x) && tonumber(b, &y)) {
@@ -1280,8 +1235,7 @@ static unsigned emit_piece(zx_value *bytes, unsigned at, zx_value value,
   zx_value text = zxv_as_bytes(value);
   double length = zxv_length(text);
   for (double j = 0; j < length; j++) {
-    bytes[at + (unsigned)j] =
-        zxv_number(zxv_char_code(text, j));
+    bytes[at + (unsigned)j] = zxv_number(zxv_char_code(text, j));
   }
   return at + (unsigned)length;
 }
@@ -1309,15 +1263,13 @@ static zx_value concat_body(zx_value arguments) {
   List list = list_of(arguments);
   unsigned count = list.total;
   if (!count) {
-    list_free(&list);
     return zxv_as_bytes(zxv_string(""));
   }
   /* Copy into a contiguous span so runs can borrow neighbouring pieces. */
   zx_value *items = malloc((count ? count : 1) * sizeof *items);
   for (unsigned i = 0; i < count; i++) {
-    items[i] = list_item(list, i);
+    items[i] = list_item(arguments, list.fixed, i);
   }
-  list_free(&list);
   zx_value right = items[count - 1];
   unsigned at = count - 1;
   while (at > 0) {
@@ -1339,8 +1291,7 @@ static zx_value concat_body(zx_value arguments) {
       char buffer[64];
       free(items);
       return fail("attempt to concatenate a ",
-                  type_name(concatenable(left) ? right : left, buffer),
-                  " value", "");
+                  type_name(concatenable(left) ? right : left, buffer), " value", "");
     }
     right = first(zxv_call2(handler, left, right));
     at--;
@@ -1362,51 +1313,25 @@ static zx_value table_entry(zx_value context, zx_value arguments) {
   (void)context;
   double arguments_length = zxv_length(arguments);
   unsigned count = arguments_length > 0.0 ? (unsigned)arguments_length - 1 : 0;
-  double hint = arguments_length > 0.0
-                    ? zxv_as_number(zxv_get(arguments, zxv_number(0.0)))
-                    : 0.0;
+  double hint =
+      arguments_length > 0.0 ? zxv_as_number(zxv_get(arguments, zxv_number(0.0))) : 0.0;
   unsigned array = hint >= 0.0 && hint <= 1000000.0 ? (unsigned)hint : 0;
   if ((double)array > (double)count || (count - array) % 2) {
     return fail("invalid table constructor", "", "", "");
   }
   /* The positional span expands its last pack. */
   unsigned fixed = array, extra_length = 0;
-  const zx_value *extra = 0;
-  zx_value *extra_owned = 0;
   zx_value last = array ? zxv_get(arguments, zxv_number((double)array)) : undefined();
   if (array && zxv_is_pack(last)) {
-    double pack = pack_length(last);
+    double pack = zxv_length(last);
     if (pack >= 0.0 && pack <= 1000000.0) {
       fixed = array - 1;
       extra_length = (unsigned)pack;
-      extra_owned = malloc((extra_length ? extra_length : 1) * sizeof *extra_owned);
-      for (unsigned i = 0; i < extra_length; i++) {
-        extra_owned[i] = zxv_get(last, zxv_number((double)i));
-      }
-      extra = extra_owned;
     }
   }
   unsigned total = fixed + extra_length;
-  zx_value *items = malloc((total ? total : 1) * sizeof *items);
-  for (unsigned i = 0; i < fixed; i++) {
-    items[i] = zxv_get(arguments, zxv_number((double)i + 1.0));
-  }
-  for (unsigned i = 0; i < extra_length; i++) {
-    items[fixed + i] = extra[i];
-  }
-  free(extra_owned);
   zx_value table = zxv_table_new(zxv_number((double)total),
                                  zxv_number((double)((count - array) / 2)));
-  if (array == count) {
-    /* No keyed fields: keep the full positional span, holes included. */
-    for (unsigned i = 0; i < total; i++) {
-      zx_value item = items[i];
-      zxv_table_set(table, zxv_number((double)i + 1.0),
-                    is_kind(item, T_NULL) ? undefined() : item);
-    }
-    free(items);
-    return table;
-  }
   for (unsigned i = array; i < count; i += 2) {
     zx_value value = zxv_get(arguments, zxv_number((double)i + 2.0));
     if (!is_kind(value, T_VOID)) {
@@ -1415,11 +1340,11 @@ static zx_value table_entry(zx_value context, zx_value arguments) {
     }
   }
   for (unsigned i = 0; i < total; i++) {
-    zx_value item = items[i];
+    zx_value item = i < fixed ? zxv_get(arguments, zxv_number((double)i + 1.0))
+                              : zxv_get(last, zxv_number((double)(i - fixed)));
     zxv_table_set(table, zxv_number((double)i + 1.0),
                   is_kind(item, T_NULL) ? undefined() : item);
   }
-  free(items);
   return table;
 }
 
@@ -1430,9 +1355,8 @@ static zx_value values_entry(zx_value context, zx_value arguments) {
   unsigned count = list.total;
   zx_value *items = malloc((count ? count : 1) * sizeof *items);
   for (unsigned i = 0; i < count; i++) {
-    items[i] = list_item(list, i);
+    items[i] = list_item(arguments, list.fixed, i);
   }
-  list_free(&list);
   zx_value span = array_of(items, count);
   free(items);
   return zxv_pack(span);
@@ -1443,9 +1367,8 @@ static zx_value select_entry(zx_value values, zx_value index_argument) {
   double index = zxv_as_number(index_argument);
   if (zxv_is_pack(values)) {
     double length = zxv_length(values);
-    return index >= 0.0 && index < length
-               ? zxv_get(values, zxv_number(index))
-               : undefined();
+    return index >= 0.0 && index < length ? zxv_get(values, zxv_number(index))
+                                          : undefined();
   }
   return index != 0.0 ? undefined() : values;
 }
