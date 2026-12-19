@@ -720,9 +720,7 @@ static zx_value call(zx_value fn, zx_value *items, unsigned count, int receiver)
   return zxv_invoke_values(fn, arguments);
 }
 
-/* The entries receive [fn, name_text, arguments...] with the name text
- * empty when the instruction carried none. */
-static zx_value call_body(zx_value arguments, int keep, int tail) {
+static zx_value call_indirect(zx_value arguments, int keep, int tail) {
   List list = list_of(arguments);
   if (list.total < 1) {
     return fail("attempt to call a ", "value", "", "");
@@ -741,30 +739,6 @@ static zx_value call_body(zx_value arguments, int keep, int tail) {
     }
   }
   unsigned count = list.total > 2 ? list.total - 2 : 0;
-  /* A plain callable with no declared parameters needs neither a mutable
-   * conversion buffer nor a second argument array. CALL preserves result
-   * packs. Keep the ordinary projection, including empty and nil results. */
-  if (count <= 3 && is_kind(fn, T_FUNCTION) &&
-      (!count || !zxv_is_closure(fn) || zxv_parameter_type(fn, zxv_number(0)) < 0.0)) {
-    zx_value result;
-    if (!count) {
-      result = zxv_call0(fn);
-    } else {
-      zx_value a = list_item(arguments, list.fixed, 2);
-      if (count == 1) {
-        result = zxv_call1(fn, a);
-      } else {
-        zx_value b = list_item(arguments, list.fixed, 3);
-        if (count == 2) {
-          result = zxv_call2(fn, a, b);
-        } else {
-          zx_value c = list_item(arguments, list.fixed, 4);
-          result = zxv_call3(fn, a, b, c);
-        }
-      }
-    }
-    return keep ? result : first(result);
-  }
   zx_value *items = malloc((count ? count : 1) * sizeof *items);
   for (unsigned i = 0; i < count; i++) {
     items[i] = list_item(arguments, list.fixed, i + 2);
@@ -777,6 +751,69 @@ static zx_value call_body(zx_value arguments, int keep, int tail) {
   }
   result = call(fn, items, count, 0);
   return keep ? result : first(result);
+}
+
+/* The entries receive [fn, name_text, arguments...]. A short direct call
+ * can read its fixed arguments from that array. Only the last expression
+ * can expand to multiple values. Keep coercion and __call in call_indirect. */
+static zx_value call_body(zx_value arguments, int keep, int tail) {
+  double length = zxv_length(arguments);
+  if (!(length >= 2.0 && length <= 6.0)) {
+    return call_indirect(arguments, keep, tail);
+  }
+  zx_value fn = zxv_get(arguments, zxv_number(0));
+  if (!is_kind(fn, T_FUNCTION)) {
+    return call_indirect(arguments, keep, tail);
+  }
+  unsigned fixed = (unsigned)length - 2;
+  unsigned count = fixed;
+  zx_value pack = undefined();
+  if (fixed) {
+    zx_value last = zxv_get(arguments, zxv_number(length - 1.0));
+    if (is_kind(last, T_ARRAY) && zxv_is_pack(last)) {
+      double extra = zxv_length(last);
+      if (!(extra >= 0.0 && extra <= 3.0)) {
+        return call_indirect(arguments, keep, tail);
+      }
+      pack = last;
+      fixed--;
+      count = fixed + (unsigned)extra;
+    }
+  }
+  if (count > 3 ||
+      (count && zxv_is_closure(fn) && zxv_parameter_type(fn, zxv_number(0)) >= 0.0)) {
+    return call_indirect(arguments, keep, tail);
+  }
+  zx_value result;
+  if (count == 0) {
+    result = zxv_call0(fn);
+  } else {
+    zx_value a =
+        fixed ? zxv_get(arguments, zxv_number(2)) : zxv_get(pack, zxv_number(0));
+    if (is_kind(a, T_NULL)) {
+      a = undefined();
+    }
+    if (count == 1) {
+      result = zxv_call1(fn, a);
+    } else {
+      zx_value b = fixed > 1 ? zxv_get(arguments, zxv_number(3))
+                             : zxv_get(pack, zxv_number(1 - fixed));
+      if (is_kind(b, T_NULL)) {
+        b = undefined();
+      }
+      if (count == 2) {
+        result = zxv_call2(fn, a, b);
+      } else {
+        zx_value c = fixed > 2 ? zxv_get(arguments, zxv_number(4))
+                               : zxv_get(pack, zxv_number(2 - fixed));
+        if (is_kind(c, T_NULL)) {
+          c = undefined();
+        }
+        result = zxv_call3(fn, a, b, c);
+      }
+    }
+  }
+  return keep || !is_kind(result, T_ARRAY) ? result : first(result);
 }
 
 static zx_value call_entry(zx_value context, zx_value arguments) {
