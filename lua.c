@@ -574,7 +574,7 @@ static unsigned format_number(double number, char *out) {
 #define key_of(key) (is_kind(key, T_STRING) ? zxv_as_bytes(key) : (key))
 
 static zx_value first(zx_value result) {
-  if (zxv_is_pack(result)) {
+  if (is_kind(result, T_ARRAY) && zxv_is_pack(result)) {
     return zxv_length(result) ? zxv_get(result, zxv_number(0.0)) : undefined();
   }
   return result;
@@ -626,7 +626,7 @@ static List list_of(zx_value arguments) {
   list.fixed = list.total = (unsigned)count;
   if (list.fixed) {
     zx_value last = zxv_get(arguments, zxv_number(count - 1.0));
-    if (zxv_is_pack(last)) {
+    if (is_kind(last, T_ARRAY) && zxv_is_pack(last)) {
       double length = zxv_length(last);
       if (length >= 0.0 && length <= 1000000.0) {
         list.fixed--;
@@ -646,11 +646,6 @@ static zx_value list_item(zx_value arguments, unsigned fixed, unsigned index) {
   return is_kind(item, T_NULL) ? undefined() : item;
 }
 
-/* Builds a plain array from a borrowed span. */
-static zx_value array_of(const zx_value *values, unsigned count) {
-  return zxv_array_from(values, count);
-}
-
 /* Calls -------------------------------------------------------------------*/
 
 /* ZX parameters typed as arrays or records receive a copy of a Lua table:
@@ -662,7 +657,7 @@ static zx_value table_array(zx_value table) {
   for (unsigned i = 0; i < length; i++) {
     items[i] = zxv_as_text(zxv_table_get(table, zxv_number((double)i + 1.0)));
   }
-  zx_value array = array_of(items, length);
+  zx_value array = zxv_array_from(items, length);
   free(items);
   return array;
 }
@@ -727,11 +722,11 @@ static zx_value call(zx_value fn, zx_value *items, unsigned count, int receiver)
   }
   if (receiver && !zxv_is_closure(fn)) {
     zx_value self = items[0];
-    zx_value rest = array_of(count ? items + 1 : items, count ? count - 1 : 0);
+    zx_value rest = zxv_array_from(count ? items + 1 : items, count ? count - 1 : 0);
     free(items);
     return zxv_call_receiver(fn, self, rest);
   }
-  zx_value arguments = array_of(items, count);
+  zx_value arguments = zxv_array_from(items, count);
   free(items);
   return zxv_invoke_values(fn, arguments);
 }
@@ -757,6 +752,30 @@ static zx_value call_body(zx_value arguments, int keep, int tail) {
     }
   }
   unsigned count = list.total > 2 ? list.total - 2 : 0;
+  /* A plain callable with no declared parameters needs neither a mutable
+   * conversion buffer nor a second argument array. CALL preserves result
+   * packs. Keep the ordinary projection, including empty and nil results. */
+  if (count <= 3 && is_kind(fn, T_FUNCTION) &&
+      (!count || !zxv_is_closure(fn) || zxv_parameter_type(fn, zxv_number(0)) < 0.0)) {
+    zx_value result;
+    if (!count) {
+      result = zxv_call0(fn);
+    } else {
+      zx_value a = list_item(arguments, list.fixed, 2);
+      if (count == 1) {
+        result = zxv_call1(fn, a);
+      } else {
+        zx_value b = list_item(arguments, list.fixed, 3);
+        if (count == 2) {
+          result = zxv_call2(fn, a, b);
+        } else {
+          zx_value c = list_item(arguments, list.fixed, 4);
+          result = zxv_call3(fn, a, b, c);
+        }
+      }
+    }
+    return keep ? result : first(result);
+  }
   zx_value *items = malloc((count ? count : 1) * sizeof *items);
   for (unsigned i = 0; i < count; i++) {
     items[i] = list_item(arguments, list.fixed, i + 2);
@@ -795,7 +814,7 @@ static zx_value tail_body(zx_value arguments) {
   for (unsigned i = 0; i < count; i++) {
     items[i] = list_item(arguments, list.fixed, i + 2);
   }
-  zx_value span = array_of(items, count);
+  zx_value span = zxv_array_from(items, count);
   free(items);
   return zxv_tail_request(fn, span);
 }
@@ -853,7 +872,7 @@ static zx_value method_body(zx_value arguments, int keep, int tail) {
       return fail("attempt to call ", what, "", "");
     }
     /* tail_request prepends fn. The first argument must still be self. */
-    zx_value span = array_of(items, count);
+    zx_value span = zxv_array_from(items, count);
     free(items);
     return zxv_tail_request(fn, span);
   }
@@ -898,7 +917,7 @@ static zx_value promise_method(zx_value method, zx_value arguments) {
   for (unsigned i = 0; i < rest; i++) {
     items[i] = zxv_get(arguments, zxv_number((double)i + 1.0));
   }
-  zx_value span = array_of(items, rest);
+  zx_value span = zxv_array_from(items, rest);
   free(items);
   return zxv_call_receiver(method, receiver, span);
 }
@@ -1248,7 +1267,7 @@ static zx_value join(const zx_value *values, unsigned count, zx_value last) {
   for (unsigned i = 0; i < count; i++) {
     at = emit_piece(bytes, at, i + 1 == count ? last : values[i], number_text);
   }
-  zx_value array = array_of(bytes, total);
+  zx_value array = zxv_array_from(bytes, total);
   free(bytes);
   return zxv_bytes_of(array);
 }
@@ -1352,7 +1371,7 @@ static zx_value values_entry(zx_value context, zx_value arguments) {
   for (unsigned i = 0; i < count; i++) {
     items[i] = list_item(arguments, list.fixed, i);
   }
-  zx_value span = array_of(items, count);
+  zx_value span = zxv_array_from(items, count);
   free(items);
   return zxv_pack(span);
 }
