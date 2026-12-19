@@ -16,13 +16,14 @@ enum {
   T_TABLE = 10, T_PROMISE = 11
 };
 
-static int type_of(zx_value value) {
-  return (int)zxv_value_type(value);
-}
-
-static zx_value undefined(void) {
-  return zxv_undefined();
-}
+/* The helpers cross a full image-function protocol per call (argument
+ * packing, polling, boxing), which dominates compiled self-time: the game
+ * passes through them ~76M times per run. Each expands to one value
+ * intrinsic per expansion; every call site passes side-effect-free values. */
+#define type_of(value) ((int)zxv_value_type(value))
+#define undefined() zxv_undefined()
+#define is_nothing(value) (zxv_value_type(value) == T_VOID)
+#define is_kind(value, type) ((int)zxv_value_type(value) == (type))
 
 /* Throws a message assembled from up to four parts, skipping empty ones. */
 static zx_value fail(const char *head, const char *body, const char *mid,
@@ -141,14 +142,6 @@ static int truth(zx_value value) {
   int type = type_of(value);
   return !(type == T_VOID || type == T_NULL ||
            (type == T_BOOLEAN && zxv_as_number(value) == 0.0));
-}
-
-static int is_kind(zx_value value, int type) {
-  return type_of(value) == type;
-}
-
-static int is_nothing(zx_value value) {
-  return type_of(value) == T_VOID;
 }
 
 /*strtod-equivalent decimal conversion -------------------------------------*/
