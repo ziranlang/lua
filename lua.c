@@ -7,6 +7,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <zx.h>
 
 /* ZxValue type numbers, shared by every runner. */
@@ -57,6 +58,19 @@ static unsigned strlen_like(const char *text) {
     length++;
   }
   return length;
+}
+
+static unsigned copy_chars(zx_value text, char *out, unsigned capacity);
+
+/* Promises are userdata carrying the engine's Promise class, not a separate
+ * public value kind. Language dispatch must recognize that representation. */
+static int is_promise(zx_value value) {
+  if (type_of(value) != T_USERDATA) {
+    return 0;
+  }
+  char class_name[8];
+  copy_chars(zxv_userdata_class(value), class_name, sizeof class_name);
+  return strcmp(class_name, "Promise") == 0;
 }
 
 static zx_value index_value(zx_value object, zx_value key);
@@ -964,7 +978,7 @@ static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
       if (is_nothing(handler)) {
         return value;
       }
-    } else if (type == T_PROMISE) {
+    } else if (is_promise(object)) {
       zx_value method = zxv_get(object, zxv_as_text(key));
       return is_kind(method, T_FUNCTION) ? zxv_bind(promise_method, method) : method;
     } else if (sequence_of(object, &length)) {
@@ -1261,48 +1275,23 @@ static int concatenable(zx_value value) {
   return type == T_STRING || type == T_NUMBER;
 }
 
-/* Byte length of one piece; a number formats into the given buffer. */
-static unsigned piece_length(zx_value value, char *number_text) {
-  if (is_kind(value, T_NUMBER)) {
-    return format_number(zxv_as_number(value), number_text);
-  }
-  return (unsigned)zxv_length(zxv_as_bytes(value));
-}
-
-/* Appends one piece's bytes into the value array. */
-static unsigned emit_piece(zx_value *bytes, unsigned at, zx_value value,
-                           char *number_text) {
-  if (is_kind(value, T_NUMBER)) {
-    format_number(zxv_as_number(value), number_text);
-    for (unsigned j = 0; number_text[j]; j++) {
-      bytes[at + j] = zxv_number((double)(unsigned char)number_text[j]);
-    }
-    return at + (unsigned)strlen_like(number_text);
-  }
-  zx_value text = zxv_as_bytes(value);
-  double length = zxv_length(text);
-  for (double j = 0; j < length; j++) {
-    bytes[at + (unsigned)j] = zxv_number(zxv_char_code(text, j));
-  }
-  return at + (unsigned)length;
-}
-
 /* Builds the byte string for a maximal run of concatenable pieces with a
  * callback result in the last slot. */
 static zx_value join(const zx_value *values, unsigned count, zx_value last) {
   char number_text[40];
-  unsigned total = 0;
+  zx_value result = zxv_string("");
   for (unsigned i = 0; i < count; i++) {
-    total += piece_length(i + 1 == count ? last : values[i], number_text);
+    zx_value value = i + 1 == count ? last : values[i];
+    zx_value part;
+    if (is_kind(value, T_NUMBER)) {
+      format_number(zxv_as_number(value), number_text);
+      part = zxv_as_bytes(zxv_string(number_text));
+    } else {
+      part = zxv_as_bytes(value);
+    }
+    result = zxv_concat(result, part);
   }
-  zx_value *bytes = malloc((total ? total : 1) * sizeof *bytes);
-  unsigned at = 0;
-  for (unsigned i = 0; i < count; i++) {
-    at = emit_piece(bytes, at, i + 1 == count ? last : values[i], number_text);
-  }
-  zx_value array = zxv_array_from(bytes, total);
-  free(bytes);
-  return zxv_bytes_of(array);
+  return result;
 }
 
 /* The entries receive the values as arguments; the last may be a pack. */
