@@ -147,10 +147,10 @@ static void describe(zx_value name, zx_value value, char *out) {
   out[at] = 0;
 }
 
-static int truth(zx_value value) {
+static zx_value test_entry(zx_value value) {
   int type = type_of(value);
-  return !(type == T_VOID || type == T_NULL ||
-           (type == T_BOOLEAN && zxv_as_number(value) == 0.0));
+  return zxv_boolean(!(type == T_VOID || type == T_NULL ||
+                       (type == T_BOOLEAN && zxv_as_number(value) == 0.0)));
 }
 
 /*strtod-equivalent decimal conversion -------------------------------------*/
@@ -753,10 +753,17 @@ static zx_value call_indirect(zx_value arguments, int keep, int tail) {
   return keep ? result : first(result);
 }
 
+/* Bind the result policy once. The callback can then handle the call without
+ * an extra forwarding frame. Tail requests also preserve all results. */
+enum { CALL_FIRST, CALL_ALL, CALL_TAIL };
+
 /* The entries receive [fn, name_text, arguments...]. A short direct call
  * can read its fixed arguments from that array. Only the last expression
  * can expand to multiple values. Keep coercion and __call in call_indirect. */
-static zx_value call_body(zx_value arguments, int keep, int tail) {
+static zx_value call_entry(zx_value mode, zx_value arguments) {
+  int policy = (int)zxv_as_number(mode);
+  int keep = policy != CALL_FIRST;
+  int tail = policy == CALL_TAIL;
   double length = zxv_length(arguments);
   if (!(length >= 2.0 && length <= 6.0)) {
     return call_indirect(arguments, keep, tail);
@@ -816,16 +823,6 @@ static zx_value call_body(zx_value arguments, int keep, int tail) {
   return keep || !is_kind(result, T_ARRAY) ? result : first(result);
 }
 
-static zx_value call_entry(zx_value context, zx_value arguments) {
-  (void)context;
-  return call_body(arguments, 0, 0);
-}
-
-static zx_value call_keep_entry(zx_value context, zx_value arguments) {
-  (void)context;
-  return call_body(arguments, 1, 0);
-}
-
 /* Builds the tail request [fn, arguments...] that the runner follows to
  * replace the calling frame. The entry's name text rides at index one and
  * is not an argument. */
@@ -851,13 +848,13 @@ static zx_value tail_entry(zx_value context, zx_value arguments) {
   /* C functions keep the caller's frame, and an invalid named call is
    * reported while its caller still owns the source line. */
   if (is_kind(fn, T_FUNCTION) && !zxv_is_closure(fn)) {
-    return call_body(arguments, 1, 1);
+    return call_entry(zxv_number(CALL_TAIL), arguments);
   }
   if (!is_kind(fn, T_FUNCTION)) {
     zx_value name = zxv_get(arguments, zxv_number(1.0));
     if (!is_nothing(name) && zxv_length(name) != 0.0 &&
         is_nothing(metamethod(fn, "__call"))) {
-      return call_body(arguments, 1, 1);
+      return call_entry(zxv_number(CALL_TAIL), arguments);
     }
   }
   return tail_body(arguments);
@@ -865,7 +862,10 @@ static zx_value tail_entry(zx_value context, zx_value arguments) {
 
 /* Method entries receive [object, name_text, arguments...]. The method is
  * looked up on the object; self leads the argument list. */
-static zx_value method_body(zx_value arguments, int keep, int tail) {
+static zx_value method_entry(zx_value mode, zx_value arguments) {
+  int policy = (int)zxv_as_number(mode);
+  int keep = policy != CALL_FIRST;
+  int tail = policy == CALL_TAIL;
   List list = list_of(arguments);
   if (list.total < 2) {
     return fail("attempt to call a ", "value", "", "");
@@ -904,21 +904,6 @@ static zx_value method_body(zx_value arguments, int keep, int tail) {
   }
   result = call(fn, items, count, 1);
   return keep ? result : first(result);
-}
-
-static zx_value method_entry(zx_value context, zx_value arguments) {
-  (void)context;
-  return method_body(arguments, 0, 0);
-}
-
-static zx_value method_keep_entry(zx_value context, zx_value arguments) {
-  (void)context;
-  return method_body(arguments, 1, 0);
-}
-
-static zx_value method_tail_entry(zx_value context, zx_value arguments) {
-  (void)context;
-  return method_body(arguments, 1, 1);
 }
 
 /* Indexing ----------------------------------------------------------------*/
@@ -1149,7 +1134,7 @@ static zx_value unary_entry(zx_value op_value, zx_value a) {
     return first(zxv_call2(handler, a, a));
   }
   if (op == 1 /* NOT */) {
-    return zxv_boolean(!truth(a));
+    return zxv_boolean(!zxv_as_number(test_entry(a)));
   }
   if (op == 2 /* LEN */) {
     if (is_kind(a, T_STRING)) {
@@ -1189,7 +1174,7 @@ static int equal_metamethod(zx_value a, zx_value b) {
   if (is_nothing(first_handler) || !zxv_same(first_handler, second_handler)) {
     return 0;
   }
-  return truth(first(zxv_call2(first_handler, a, b)));
+  return (int)zxv_as_number(test_entry(first(zxv_call2(first_handler, a, b))));
 }
 
 static int less(zx_value a, zx_value b, int or_equal) {
@@ -1203,7 +1188,7 @@ static int less(zx_value a, zx_value b, int or_equal) {
     handler = metamethod(b, event);
   }
   if (!is_nothing(handler)) {
-    return truth(first(zxv_call2(handler, a, b)));
+    return (int)zxv_as_number(test_entry(first(zxv_call2(handler, a, b))));
   }
   if (or_equal) {
     handler = metamethod(a, "__lt");
@@ -1211,7 +1196,7 @@ static int less(zx_value a, zx_value b, int or_equal) {
       handler = metamethod(b, "__lt");
     }
     if (!is_nothing(handler)) {
-      return !truth(first(zxv_call2(handler, b, a)));
+      return !(int)zxv_as_number(test_entry(first(zxv_call2(handler, b, a))));
     }
   }
   char left[64], right[64];
@@ -1267,10 +1252,6 @@ static zx_value compare_entry(zx_value op_value, zx_value a, zx_value b) {
   default:
     return fail("invalid comparison", "", "", "");
   }
-}
-
-static zx_value test_entry(zx_value value) {
-  return zxv_boolean(truth(value));
 }
 
 /* Concatenation -----------------------------------------------------------*/
@@ -1471,12 +1452,12 @@ static void zx_module_init(void) {
   zxv_export("test", zxv_callback(test_entry));
   zxv_export("literal", zxv_callback(literal_entry));
   zxv_export("select", zxv_callback(select_entry));
-  zxv_export("call", zxv_bind(call_entry, undefined()));
-  zxv_export("call_keep", zxv_bind(call_keep_entry, undefined()));
+  zxv_export("call", zxv_bind(call_entry, zxv_number(CALL_FIRST)));
+  zxv_export("call_keep", zxv_bind(call_entry, zxv_number(CALL_ALL)));
   zxv_export("tail", zxv_bind(tail_entry, undefined()));
-  zxv_export("method", zxv_bind(method_entry, undefined()));
-  zxv_export("method_keep", zxv_bind(method_keep_entry, undefined()));
-  zxv_export("method_tail", zxv_bind(method_tail_entry, undefined()));
+  zxv_export("method", zxv_bind(method_entry, zxv_number(CALL_FIRST)));
+  zxv_export("method_keep", zxv_bind(method_entry, zxv_number(CALL_ALL)));
+  zxv_export("method_tail", zxv_bind(method_entry, zxv_number(CALL_TAIL)));
   zxv_export("table", zxv_bind(table_entry, undefined()));
   zxv_export("values", zxv_bind(values_entry, undefined()));
   zxv_export("concat", zxv_bind(concat_entry, undefined()));
