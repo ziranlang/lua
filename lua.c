@@ -597,17 +597,6 @@ static int sequence_of(zx_value value, double *length) {
   return 1;
 }
 
-static int tonumber(zx_value value, double *out) {
-  if (is_kind(value, T_NUMBER)) {
-    *out = zxv_as_number(value);
-    return 1;
-  }
-  if (is_kind(value, T_STRING)) {
-    return lua_string_number(value, out);
-  }
-  return 0;
-}
-
 /* Argument lists ----------------------------------------------------------*/
 
 /* Borrow the original argument array and its optional final result pack.
@@ -1049,41 +1038,25 @@ static zx_value set_index_entry(zx_value object, zx_value key, zx_value value) {
 static const char *const arith_events[6] = {"__add", "__sub", "__mul",
                                             "__div", "__mod", "__pow"};
 
-static zx_value arith_entry(zx_value op_value, zx_value a, zx_value b, zx_value name_a,
-                            zx_value name_b) {
-  unsigned op = (unsigned)zxv_as_number(op_value);
-  double x, y;
-  if (tonumber(a, &x) && tonumber(b, &y)) {
-    switch (op) {
-    case 0:
-      return zxv_number(x + y);
-    case 1:
-      return zxv_number(x - y);
-    case 2:
-      return zxv_number(x * y);
-    case 3:
-      return zxv_number(x / y);
-    case 4:
-      return zxv_number(x - floor(x / y) * y);
-    case 5:
-      return zxv_number(pow(x, y));
-    default:
-      return fail("invalid arithmetic operation", "", "", "");
-    }
+static zx_value parsed_operand(zx_value value) {
+  double number;
+  if (is_kind(value, T_STRING) && lua_string_number(value, &number)) {
+    return zxv_number(number);
   }
+  return undefined();
+}
+
+static zx_value arith_metamethod(unsigned op, zx_value a, zx_value b, zx_value name,
+                                 zx_value operand) {
   if (op > 5) {
     return fail("invalid arithmetic operation", "", "", "");
   }
-  double unused;
-  zx_value operand = tonumber(a, &unused) ? b : a;
   const char *event = arith_events[op];
   zx_value handler = metamethod(a, event);
   if (is_nothing(handler)) {
     handler = metamethod(b, event);
   }
   if (is_nothing(handler)) {
-    zx_value name =
-        zxv_same(operand, a) && type_of(operand) == type_of(a) ? name_a : name_b;
     char what[256];
     describe(name, operand, what);
     return fail("attempt to perform arithmetic on ", what, "", "");
@@ -1091,12 +1064,44 @@ static zx_value arith_entry(zx_value op_value, zx_value a, zx_value b, zx_value 
   return first(zxv_call2(handler, a, b));
 }
 
+static zx_value arith_entry(zx_value op_value, zx_value a, zx_value b, zx_value name_a,
+                            zx_value name_b) {
+  unsigned op = (unsigned)zxv_as_number(op_value);
+  /* Keep the common numeric path in registers. Parsing a string needs an
+   * addressable double, and a failed conversion must preserve both inputs. */
+  zx_value left = is_kind(a, T_NUMBER) ? a : parsed_operand(a);
+  if (is_nothing(left)) {
+    return arith_metamethod(op, a, b, name_a, a);
+  }
+  zx_value right = is_kind(b, T_NUMBER) ? b : parsed_operand(b);
+  if (is_nothing(right)) {
+    return arith_metamethod(op, a, b, name_b, b);
+  }
+  double x = zxv_as_number(left), y = zxv_as_number(right);
+  switch (op) {
+  case 0:
+    return zxv_number(x + y);
+  case 1:
+    return zxv_number(x - y);
+  case 2:
+    return zxv_number(x * y);
+  case 3:
+    return zxv_number(x / y);
+  case 4:
+    return zxv_number(x - floor(x / y) * y);
+  case 5:
+    return zxv_number(pow(x, y));
+  default:
+    return fail("invalid arithmetic operation", "", "", "");
+  }
+}
+
 static zx_value unary_entry(zx_value op_value, zx_value a) {
   unsigned op = (unsigned)zxv_as_number(op_value);
   if (op == 0 /* UNM */) {
-    double x;
-    if (tonumber(a, &x)) {
-      return zxv_number(-x);
+    zx_value value = is_kind(a, T_NUMBER) ? a : parsed_operand(a);
+    if (!is_nothing(value)) {
+      return zxv_number(-zxv_as_number(value));
     }
     zx_value handler = metamethod(a, "__unm");
     if (is_nothing(handler)) {
@@ -1141,20 +1146,7 @@ static int string_order(zx_value a, zx_value b) {
   return zxv_less_equal(a, b) ? -1 : 1;
 }
 
-static int values_equal(zx_value a, zx_value b) {
-  if (is_kind(a, T_STRING) && is_kind(b, T_STRING)) {
-    if (zxv_is_bytes(a) != zxv_is_bytes(b)) {
-      return !string_order(a, b);
-    }
-    return zxv_same(a, b);
-  }
-  if (zxv_same(a, b)) {
-    return 1;
-  }
-  int type = type_of(a);
-  if (type != type_of(b) || (type != T_TABLE && type != T_USERDATA)) {
-    return 0;
-  }
+static int equal_metamethod(zx_value a, zx_value b) {
   zx_value first_handler = metamethod(a, "__eq");
   zx_value second_handler = metamethod(b, "__eq");
   if (is_nothing(first_handler) || !zxv_same(first_handler, second_handler)) {
@@ -1164,10 +1156,6 @@ static int values_equal(zx_value a, zx_value b) {
 }
 
 static int less(zx_value a, zx_value b, int or_equal) {
-  if (is_kind(a, T_NUMBER) && is_kind(b, T_NUMBER)) {
-    double x = zxv_as_number(a), y = zxv_as_number(b);
-    return or_equal ? x <= y : x < y;
-  }
   if (is_kind(a, T_STRING) && is_kind(b, T_STRING)) {
     int order = string_order(a, b);
     return or_equal ? order <= 0 : order < 0;
@@ -1199,11 +1187,38 @@ static int less(zx_value a, zx_value b, int or_equal) {
 
 static zx_value compare_entry(zx_value op_value, zx_value a, zx_value b) {
   unsigned op = (unsigned)zxv_as_number(op_value);
+  int type = type_of(a);
+  if (type == T_NUMBER && is_kind(b, T_NUMBER)) {
+    double x = zxv_as_number(a), y = zxv_as_number(b);
+    switch (op) {
+    case 0:
+      return zxv_boolean(x == y);
+    case 1:
+      return zxv_boolean(x != y);
+    case 2:
+      return zxv_boolean(x < y);
+    case 3:
+      return zxv_boolean(x <= y);
+    case 4:
+      return zxv_boolean(x > y);
+    case 5:
+      return zxv_boolean(x >= y);
+    }
+  }
+  if (op <= 1) {
+    int equal;
+    if (type == T_STRING && is_kind(b, T_STRING) &&
+        zxv_is_bytes(a) != zxv_is_bytes(b)) {
+      equal = !string_order(a, b);
+    } else {
+      equal = zxv_same(a, b);
+      if (!equal && (type == T_TABLE || type == T_USERDATA) && type == type_of(b)) {
+        equal = equal_metamethod(a, b);
+      }
+    }
+    return zxv_boolean(op == 0 ? equal : !equal);
+  }
   switch (op) {
-  case 0:
-    return zxv_boolean(values_equal(a, b));
-  case 1:
-    return zxv_boolean(!values_equal(a, b));
   case 2:
     return zxv_boolean(less(a, b, 0));
   case 3:
