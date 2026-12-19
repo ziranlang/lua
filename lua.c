@@ -60,7 +60,7 @@ static unsigned strlen_like(const char *text) {
 }
 
 static zx_value index_value(zx_value object, zx_value key);
-static zx_value index_named(zx_value object, zx_value key, zx_value name);
+static zx_value index_entry(zx_value object, zx_value key, zx_value name);
 
 /* Copies string units into a NUL-terminated buffer, truncating at the
  * capacity like the engine's snprintf-based messages. */
@@ -570,9 +570,8 @@ static unsigned format_number(double number, char *out) {
 
 /* Value helpers -----------------------------------------------------------*/
 
-static zx_value key_of(zx_value key) {
-  return is_kind(key, T_STRING) ? zxv_as_bytes(key) : key;
-}
+/* Only pass local values. The key expression must have no side effects. */
+#define key_of(key) (is_kind(key, T_STRING) ? zxv_as_bytes(key) : (key))
 
 static zx_value first(zx_value result) {
   if (zxv_is_pack(result)) {
@@ -745,9 +744,9 @@ static zx_value call_body(zx_value arguments, int keep, int tail) {
     return fail("attempt to call a ", "value", "", "");
   }
   zx_value fn = list_item(arguments, list.fixed, 0);
-  zx_value name = list.total > 1 ? list_item(arguments, list.fixed, 1) : undefined();
   /* Check a named call before the tail request leaves the source line. */
   if (tail && !is_kind(fn, T_FUNCTION)) {
+    zx_value name = list.total > 1 ? list_item(arguments, list.fixed, 1) : undefined();
     zx_value handler = metamethod(fn, "__call");
     if (!is_nothing(handler)) {
       /* Callable through a metamethod: perform the call below. */
@@ -905,11 +904,11 @@ static zx_value promise_method(zx_value method, zx_value arguments) {
 }
 
 static zx_value index_value(zx_value object, zx_value key) {
-  return index_named(object, key, undefined());
+  return index_entry(object, key, undefined());
 }
 
 /* The full read path; the name text names the expression in errors. */
-static zx_value index_named(zx_value object, zx_value key, zx_value name) {
+static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
   /* Portable constructors may carry explicit static fields. Ordinary
    * functions expose none of the synthesized JavaScript members. */
   if (is_kind(object, T_FUNCTION) && is_kind(key, T_STRING)) {
@@ -969,10 +968,6 @@ static zx_value index_named(zx_value object, zx_value key, zx_value name) {
     object = handler;
   }
   return fail("loop in gettable", "", "", "");
-}
-
-static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
-  return index_named(object, key, name);
 }
 
 static zx_value set_index_entry(zx_value object, zx_value key, zx_value value) {
@@ -1335,8 +1330,8 @@ static zx_value table_entry(zx_value context, zx_value arguments) {
   for (unsigned i = array; i < count; i += 2) {
     zx_value value = zxv_get(arguments, zxv_number((double)i + 2.0));
     if (!is_kind(value, T_VOID)) {
-      zxv_table_set(table, key_of(zxv_get(arguments, zxv_number((double)i + 1.0))),
-                    value);
+      zx_value key = zxv_get(arguments, zxv_number((double)i + 1.0));
+      zxv_table_set(table, key_of(key), value);
     }
   }
   for (unsigned i = 0; i < total; i++) {
