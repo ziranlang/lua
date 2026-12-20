@@ -8,6 +8,10 @@
     "lua": {
       "source": "lua.c",
       "kind": "library"
+    },
+    "bit": {
+      "source": "bit.c",
+      "kind": "library"
     }
   },
   "assets": [

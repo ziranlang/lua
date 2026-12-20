@@ -1,4 +1,6 @@
 // Generated from the ZX01 image descriptor table.
+export declare function math_open(...args: any[]): any;
+
 export declare function concat(...args: any[]): any;
 
 export declare function values(...args: any[]): any;
