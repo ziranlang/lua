@@ -1199,12 +1199,12 @@ static int string_order(zx_value a, zx_value b) {
   return zxv_less_equal(a, b) ? -1 : 1;
 }
 
-/* Lua equality under a strict tagged same-value primitive: both nothings
- * are nil, so null and undefined compare equal, while the primitive keeps
- * its distinctions for live values. */
+/* Lua equality under a strict tagged same-value primitive: every nothing is
+ * nil, so null and undefined compare equal, while the primitive keeps its
+ * distinctions for live values. */
 static int lua_same(zx_value a, zx_value b) {
-  if (is_nothing(a) && is_nothing(b)) {
-    return 1;
+  if (is_nothing(a) || is_kind(a, T_NULL)) {
+    return is_nothing(b) || is_kind(b, T_NULL);
   }
   return zxv_same(a, b);
 }
