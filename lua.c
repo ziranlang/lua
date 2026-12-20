@@ -911,8 +911,7 @@ static zx_value for_number(zx_value value, zx_value which_value) {
  * packs, carrying the exact semantics the native library had. */
 
 static zx_value math_arg(zx_value arguments, List list, unsigned index) {
-  return index < list.total ? list_item(arguments, list.fixed, index)
-                            : undefined();
+  return index < list.total ? list_item(arguments, list.fixed, index) : undefined();
 }
 
 static int math_is_nil(zx_value value) {
@@ -949,12 +948,17 @@ static unsigned math_write_number(char *out, unsigned at, unsigned capacity,
 }
 
 /* "bad argument #1 to 'sin' (number expected, got table)" — the message
- * shape every Lua library function carries. */
+ * shape every Lua library function carries. Strings convert like tonumber,
+ * as luaL_checknumber does, so math.floor(" 2.5 ") is 2. */
 static double math_number(zx_value arguments, List list, unsigned index,
                           const char *name) {
   zx_value value = math_arg(arguments, list, index);
   if (is_kind(value, T_NUMBER)) {
     return zxv_as_number(value);
+  }
+  double converted;
+  if (is_kind(value, T_STRING) && lua_string_number(value, &converted)) {
+    return converted;
   }
   char kind[64];
   const char *got = math_is_nil(value) ? "no value" : type_name(value, kind);
@@ -989,9 +993,13 @@ static zx_value math_pack2(zx_value first_value, zx_value second) {
   return zxv_pack(zxv_array_from(items, 2));
 }
 
-static double math_degrees(double x) { return x * (180.0 / M_PI); }
+static double math_degrees(double x) {
+  return x * (180.0 / M_PI);
+}
 
-static double math_radians(double x) { return x * (M_PI / 180.0); }
+static double math_radians(double x) {
+  return x * (M_PI / 180.0);
+}
 
 #define MATH_UNARY(name, function)                                                     \
   static zx_value math_##name(zx_value context, zx_value arguments) {                  \
@@ -1025,14 +1033,12 @@ static zx_value math_log(zx_value context, zx_value arguments) {
   if (math_is_nil(math_arg(arguments, list, 1))) {
     return zxv_number(log(x));
   }
+  /* The base argument is a LuaJIT extension and keeps LuaJIT's exact
+   * result for every base: log2(x) times the reciprocal of log2(base),
+   * never joined into one division. */
   double base = math_number(arguments, list, 1, "log");
-  if (base == 2.0) {
-    return zxv_number(log2(x));
-  }
-  if (base == 10.0) {
-    return zxv_number(log10(x));
-  }
-  return zxv_number(log(x) / log(base));
+  double scale = 1.0 / log2(base);
+  return zxv_number(log2(x) * scale);
 }
 
 static zx_value math_atan2(zx_value context, zx_value arguments) {
@@ -1072,11 +1078,20 @@ static zx_value math_frexp(zx_value context, zx_value arguments) {
   return math_pack2(zxv_number(mantissa), zxv_number((double)exponent));
 }
 
+/* The exponent truncates toward zero and saturates to the C int range, so
+ * ldexp(2, math.huge) overflows to inf; a NaN exponent gives NaN. */
 static zx_value math_ldexp(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  return zxv_number(ldexp(math_number(arguments, list, 0, "ldexp"),
-                          (int)math_integer(math_number(arguments, list, 1, "ldexp"))));
+  double x = math_number(arguments, list, 0, "ldexp");
+  double exponent = math_number(arguments, list, 1, "ldexp");
+  if (isnan(exponent)) {
+    return zxv_number(NAN);
+  }
+  exponent = exponent > 2147483647.0    ? 2147483647.0
+             : exponent < -2147483648.0 ? -2147483648.0
+                                        : trunc(exponent);
+  return zxv_number(ldexp(x, (int)exponent));
 }
 
 static zx_value math_extreme(zx_value context, zx_value arguments, int maximum,
@@ -1134,7 +1149,6 @@ static zx_value math_random(zx_value context, zx_value arguments) {
     unsigned at = math_write(text, 0, sizeof text, "bad argument #");
     at = math_write_number(text, at, sizeof text, list.total == 1 ? 1 : 2);
     at = math_write(text, at, sizeof text, " to 'random' (interval is empty)");
-    text[at++] = ')';
     text[at] = 0;
     fail(text, "", "", "");
     return undefined();
@@ -1163,16 +1177,34 @@ static const struct {
   const char *name;
   zx_value (*function)(zx_value, zx_value);
 } math_functions[] = {
-    {"abs", math_abs},       {"acos", math_acos},   {"asin", math_asin},
-    {"atan", math_atan},     {"atan2", math_atan2}, {"ceil", math_ceil},
-    {"cos", math_cos},       {"cosh", math_cosh},   {"deg", math_deg},
-    {"exp", math_exp},       {"floor", math_floor}, {"fmod", math_fmod},
-    {"frexp", math_frexp},   {"ldexp", math_ldexp}, {"log", math_log},
-    {"log10", math_log10},   {"max", math_max},     {"min", math_min},
-    {"modf", math_modf},     {"pow", math_pow},     {"rad", math_rad},
-    {"random", math_random}, {"randomseed", math_randomseed},
-    {"sin", math_sin},       {"sinh", math_sinh},   {"sqrt", math_sqrt},
-    {"tan", math_tan},       {"tanh", math_tanh},
+    {"abs", math_abs},
+    {"acos", math_acos},
+    {"asin", math_asin},
+    {"atan", math_atan},
+    {"atan2", math_atan2},
+    {"ceil", math_ceil},
+    {"cos", math_cos},
+    {"cosh", math_cosh},
+    {"deg", math_deg},
+    {"exp", math_exp},
+    {"floor", math_floor},
+    {"fmod", math_fmod},
+    {"frexp", math_frexp},
+    {"ldexp", math_ldexp},
+    {"log", math_log},
+    {"log10", math_log10},
+    {"max", math_max},
+    {"min", math_min},
+    {"modf", math_modf},
+    {"pow", math_pow},
+    {"rad", math_rad},
+    {"random", math_random},
+    {"randomseed", math_randomseed},
+    {"sin", math_sin},
+    {"sinh", math_sinh},
+    {"sqrt", math_sqrt},
+    {"tan", math_tan},
+    {"tanh", math_tanh},
 };
 
 /* Builds the family table: byte keys like every Lua library table,
@@ -1183,6 +1215,9 @@ static zx_value math_table(void) {
     zxv_table_set(table, key_of(zxv_string(math_functions[i].name)),
                   zxv_bind(math_functions[i].function, undefined()));
   }
+  /* Lua 5.0's math.mod stays as the same function value as math.fmod. */
+  zxv_table_set(table, key_of(zxv_string("mod")),
+                zxv_table_get(table, key_of(zxv_string("fmod"))));
   zxv_table_set(table, key_of(zxv_string("pi")), zxv_number(M_PI));
   zxv_table_set(table, key_of(zxv_string("huge")), zxv_number(HUGE_VAL));
   return table;
