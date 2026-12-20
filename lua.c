@@ -655,7 +655,7 @@ static zx_value list_item(zx_value arguments, unsigned fixed, unsigned index) {
 /* ZX parameters typed as arrays or records receive a copy of a Lua table:
  * its sequence 1..#t as a zero-based array, or its string keys. */
 static zx_value table_array(zx_value table) {
-  double count = zxv_length(table);
+  double count = zxv_table_length(table);
   unsigned length = count > 0.0 ? (unsigned)count : 0;
   zx_value *items = malloc((length ? length : 1) * sizeof *items);
   for (unsigned i = 0; i < length; i++) {
@@ -1172,7 +1172,7 @@ static zx_value unary_entry(zx_value op_value, zx_value a) {
       return zxv_number(zxv_length(zxv_as_bytes(a)));
     }
     if (is_kind(a, T_TABLE)) {
-      return zxv_number(zxv_length(a));
+      return zxv_number(zxv_table_length(a));
     }
     double length;
     if (sequence_of(a, &length)) {
