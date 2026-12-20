@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <zx.h>
+#include "../math/random.h"
 
 /* ZxValue type numbers, shared by every runner. */
 enum {
@@ -724,6 +725,9 @@ static zx_value call(zx_value fn, zx_value *items, unsigned count, int receiver)
     }
   }
   if (receiver && !zxv_is_closure(fn)) {
+    /* Natives take the receiver through the explicit receiver primitive:
+     * the runtime hands it to the callee as the first argument and argument
+     * checks report it as self. Closures read self as a plain parameter. */
     zx_value self = items[0];
     zx_value rest = zxv_array_from(count ? items + 1 : items, count ? count - 1 : 0);
     free(items);
@@ -941,6 +945,19 @@ static zx_value promise_method(zx_value method, zx_value arguments) {
   zx_value *items = malloc((rest ? rest : 1) * sizeof *items);
   for (unsigned i = 0; i < rest; i++) {
     items[i] = zxv_get(arguments, zxv_number((double)i + 1.0));
+  }
+  if (zxv_is_closure(method)) {
+    /* Lua colon semantics for a closure member: the receiver leads the
+     * argument list; the neutral primitive keeps it separate instead. */
+    zx_value *prepended = malloc((rest + 1) * sizeof *prepended);
+    prepended[0] = receiver;
+    for (unsigned i = 0; i < rest; i++) {
+      prepended[i + 1] = items[i];
+    }
+    free(items);
+    zx_value packed = zxv_array_from(prepended, rest + 1);
+    free(prepended);
+    return zxv_invoke_values(method, packed);
   }
   zx_value span = zxv_array_from(items, rest);
   free(items);
@@ -1182,6 +1199,16 @@ static int string_order(zx_value a, zx_value b) {
   return zxv_less_equal(a, b) ? -1 : 1;
 }
 
+/* Lua equality under a strict tagged same-value primitive: both nothings
+ * are nil, so null and undefined compare equal, while the primitive keeps
+ * its distinctions for live values. */
+static int lua_same(zx_value a, zx_value b) {
+  if (is_nothing(a) && is_nothing(b)) {
+    return 1;
+  }
+  return zxv_same(a, b);
+}
+
 static int equal_metamethod(zx_value a, zx_value b) {
   zx_value first_handler = metamethod(a, "__eq");
   zx_value second_handler = metamethod(b, "__eq");
@@ -1247,7 +1274,7 @@ static zx_value compare_entry(zx_value op_value, zx_value a, zx_value b) {
         zxv_is_bytes(a) != zxv_is_bytes(b)) {
       equal = !string_order(a, b);
     } else {
-      equal = zxv_same(a, b);
+      equal = lua_same(a, b);
       if (!equal && (type == T_TABLE || type == T_USERDATA) && type == type_of(b)) {
         equal = equal_metamethod(a, b);
       }
@@ -1431,6 +1458,320 @@ static zx_value for_number(zx_value value, zx_value which_value) {
   return fail("'for' ", name, " must be", " a number");
 }
 
+/* Lua math library ----------------------------------------------------------*/
+
+/* The math family is portable entries over libm and the shared-core PRNG;
+ * Lua compatibility owns argument handling, defaults, errors and result
+ * packs, carrying the exact semantics the native library had. */
+
+static zx_value math_arg(zx_value arguments, List list, unsigned index) {
+  return index < list.total ? list_item(arguments, list.fixed, index)
+                            : undefined();
+}
+
+static int math_is_nil(zx_value value) {
+  return is_nothing(value) || is_kind(value, T_NULL);
+}
+
+/* Appends text and returns the write position, truncating like the
+ * engine's snprintf-sized message buffers. */
+static unsigned math_write(char *out, unsigned at, unsigned capacity,
+                           const char *text) {
+  for (unsigned i = 0; text[i] && at < capacity - 1; i++) {
+    out[at++] = text[i];
+  }
+  return at;
+}
+
+static unsigned math_write_number(char *out, unsigned at, unsigned capacity,
+                                  long long value) {
+  char digits[24];
+  unsigned count = 0;
+  unsigned long long magnitude =
+      value < 0 ? (unsigned long long)(-(value + 1)) + 1 : (unsigned long long)value;
+  do {
+    digits[count++] = (char)('0' + (int)(magnitude % 10));
+    magnitude /= 10;
+  } while (magnitude);
+  if (value < 0 && at < capacity - 1) {
+    out[at++] = '-';
+  }
+  while (count && at < capacity - 1) {
+    out[at++] = digits[--count];
+  }
+  return at;
+}
+
+/* "bad argument #1 to 'sin' (number expected, got table)" — the message
+ * shape every Lua library function carries. */
+static double math_number(zx_value arguments, List list, unsigned index,
+                          const char *name) {
+  zx_value value = math_arg(arguments, list, index);
+  if (is_kind(value, T_NUMBER)) {
+    return zxv_as_number(value);
+  }
+  char kind[64];
+  const char *got = math_is_nil(value) ? "no value" : type_name(value, kind);
+  char text[200];
+  unsigned at = math_write(text, 0, sizeof text, "bad argument #");
+  at = math_write_number(text, at, sizeof text, (long long)(index + 1));
+  at = math_write(text, at, sizeof text, " to '");
+  at = math_write(text, at, sizeof text, name);
+  at = math_write(text, at, sizeof text, "' (number expected, got ");
+  at = math_write(text, at, sizeof text, got);
+  text[at++] = ')';
+  text[at] = 0;
+  fail(text, "", "", "");
+  return 0.0;
+}
+
+static long long math_integer(double number) {
+  if (isnan(number)) {
+    return 0;
+  }
+  if (number >= 9.2e18) {
+    return 9200000000000000000LL;
+  }
+  if (number <= -9.2e18) {
+    return -9200000000000000000LL;
+  }
+  return (long long)number;
+}
+
+static zx_value math_pack2(zx_value first_value, zx_value second) {
+  zx_value items[2] = {first_value, second};
+  return zxv_pack(zxv_array_from(items, 2));
+}
+
+static double math_degrees(double x) { return x * (180.0 / M_PI); }
+
+static double math_radians(double x) { return x * (M_PI / 180.0); }
+
+#define MATH_UNARY(name, function)                                                     \
+  static zx_value math_##name(zx_value context, zx_value arguments) {                  \
+    (void)context;                                                                     \
+    List list = list_of(arguments);                                                    \
+    return zxv_number(function(math_number(arguments, list, 0, #name)));               \
+  }
+
+MATH_UNARY(abs, fabs)
+MATH_UNARY(acos, acos)
+MATH_UNARY(asin, asin)
+MATH_UNARY(atan, atan)
+MATH_UNARY(ceil, ceil)
+MATH_UNARY(cos, cos)
+MATH_UNARY(cosh, cosh)
+MATH_UNARY(exp, exp)
+MATH_UNARY(floor, floor)
+MATH_UNARY(log10, log10)
+MATH_UNARY(sin, sin)
+MATH_UNARY(sinh, sinh)
+MATH_UNARY(sqrt, sqrt)
+MATH_UNARY(tan, tan)
+MATH_UNARY(tanh, tanh)
+MATH_UNARY(deg, math_degrees)
+MATH_UNARY(rad, math_radians)
+
+static zx_value math_log(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  double x = math_number(arguments, list, 0, "log");
+  if (math_is_nil(math_arg(arguments, list, 1))) {
+    return zxv_number(log(x));
+  }
+  double base = math_number(arguments, list, 1, "log");
+  if (base == 2.0) {
+    return zxv_number(log2(x));
+  }
+  if (base == 10.0) {
+    return zxv_number(log10(x));
+  }
+  return zxv_number(log(x) / log(base));
+}
+
+static zx_value math_atan2(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  return zxv_number(atan2(math_number(arguments, list, 0, "atan2"),
+                          math_number(arguments, list, 1, "atan2")));
+}
+
+static zx_value math_pow(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  return zxv_number(pow(math_number(arguments, list, 0, "pow"),
+                        math_number(arguments, list, 1, "pow")));
+}
+
+static zx_value math_fmod(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  return zxv_number(fmod(math_number(arguments, list, 0, "fmod"),
+                         math_number(arguments, list, 1, "fmod")));
+}
+
+static zx_value math_modf(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  double whole;
+  double fraction = modf(math_number(arguments, list, 0, "modf"), &whole);
+  return math_pack2(zxv_number(whole), zxv_number(fraction));
+}
+
+static zx_value math_frexp(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  int exponent;
+  double mantissa = frexp(math_number(arguments, list, 0, "frexp"), &exponent);
+  return math_pack2(zxv_number(mantissa), zxv_number((double)exponent));
+}
+
+static zx_value math_ldexp(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  return zxv_number(ldexp(math_number(arguments, list, 0, "ldexp"),
+                          (int)math_integer(math_number(arguments, list, 1, "ldexp"))));
+}
+
+static zx_value math_extreme(zx_value context, zx_value arguments, int maximum,
+                             const char *name) {
+  (void)context;
+  List list = list_of(arguments);
+  double best = math_number(arguments, list, 0, name);
+  for (unsigned i = 1; i < list.total; i++) {
+    double value = math_number(arguments, list, i, name);
+    if (maximum ? value > best : value < best) {
+      best = value;
+    }
+  }
+  return zxv_number(best);
+}
+
+static zx_value math_max(zx_value context, zx_value arguments) {
+  return math_extreme(context, arguments, 1, "max");
+}
+
+static zx_value math_min(zx_value context, zx_value arguments) {
+  return math_extreme(context, arguments, 0, "min");
+}
+
+/* The random state lives at unit level: every chunk in the process shares
+ * it, and the shared-core PRNG keeps the exact sequences the native
+ * library carried, including the fixed first-use seed. */
+static ZxRandom math_random_state;
+static int math_random_seeded;
+
+static double math_random_unit(void) {
+  if (!math_random_seeded) {
+    zx_random_seed(&math_random_state, 0x5eed);
+    math_random_seeded = 1;
+  }
+  return zx_random_unit(&math_random_state);
+}
+
+static zx_value math_random(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  double unit = math_random_unit();
+  if (list.total == 0) {
+    return zxv_number(unit);
+  }
+  long long low = 1, high;
+  if (list.total == 1) {
+    high = math_integer(math_number(arguments, list, 0, "random"));
+  } else {
+    low = math_integer(math_number(arguments, list, 0, "random"));
+    high = math_integer(math_number(arguments, list, 1, "random"));
+  }
+  if (low > high) {
+    char text[80];
+    unsigned at = math_write(text, 0, sizeof text, "bad argument #");
+    at = math_write_number(text, at, sizeof text, list.total == 1 ? 1 : 2);
+    at = math_write(text, at, sizeof text, " to 'random' (interval is empty)");
+    text[at++] = ')';
+    text[at] = 0;
+    fail(text, "", "", "");
+    return undefined();
+  }
+  /* Wide ranges compute the span in the double domain: high - low + 1 in
+     the integer domain overflows signed arithmetic for extreme arguments. */
+  double span = (double)high - (double)low + 1.0;
+  return zxv_number(floor(unit * span) + (double)low);
+}
+
+static zx_value math_randomseed(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  double value = math_number(arguments, list, 0, "randomseed");
+  uint64_t bits;
+  memcpy(&bits, &value, sizeof bits);
+  zx_random_seed(&math_random_state, bits);
+  math_random_seeded = 1;
+  zx_value *items = malloc(sizeof *items);
+  zx_value span = zxv_array_from(items, 0);
+  free(items);
+  return zxv_pack(span);
+}
+
+static const struct {
+  const char *name;
+  zx_value (*function)(zx_value, zx_value);
+} math_functions[] = {
+    {"abs", math_abs},       {"acos", math_acos},   {"asin", math_asin},
+    {"atan", math_atan},     {"atan2", math_atan2}, {"ceil", math_ceil},
+    {"cos", math_cos},       {"cosh", math_cosh},   {"deg", math_deg},
+    {"exp", math_exp},       {"floor", math_floor}, {"fmod", math_fmod},
+    {"frexp", math_frexp},   {"ldexp", math_ldexp}, {"log", math_log},
+    {"log10", math_log10},   {"max", math_max},     {"min", math_min},
+    {"modf", math_modf},     {"pow", math_pow},     {"rad", math_rad},
+    {"random", math_random}, {"randomseed", math_randomseed},
+    {"sin", math_sin},       {"sinh", math_sinh},   {"sqrt", math_sqrt},
+    {"tan", math_tan},       {"tanh", math_tanh},
+};
+
+/* Builds the family table: byte keys like every Lua library table,
+ * module-bound function values, pi and huge as numbers. */
+static zx_value math_table(void) {
+  zx_value table = zxv_table_new(zxv_number(30.0), zxv_number(30.0));
+  for (size_t i = 0; i < sizeof math_functions / sizeof math_functions[0]; i++) {
+    zxv_table_set(table, key_of(zxv_string(math_functions[i].name)),
+                  zxv_bind(math_functions[i].function, undefined()));
+  }
+  zxv_table_set(table, key_of(zxv_string("pi")), zxv_number(M_PI));
+  zxv_table_set(table, key_of(zxv_string("huge")), zxv_number(HUGE_VAL));
+  return table;
+}
+
+/* The chunk prologue passes the environment and the chunk's pre-open
+ * environment capture. The once-per-unit gate mirrors the standard library
+ * open: the first setup binds math into the standard globals exactly once
+ * and records it in package.loaded; provided environments reuse verbatim,
+ * later chunks sharing the globals keep the same table (identity across
+ * chunks), and deleting the global or package.loaded.math does not
+ * resurrect it because the gate has already fired. */
+static int math_bound;
+
+static zx_value math_open(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value environment = math_arg(arguments, list, 0);
+  zx_value provided = math_arg(arguments, list, 1);
+  if (math_bound || is_kind(provided, T_TABLE) || !is_kind(environment, T_TABLE)) {
+    return undefined();
+  }
+  zx_value table = math_table();
+  set_index_entry(environment, zxv_string("math"), table);
+  zx_value package = index_value(environment, zxv_string("package"));
+  if (is_kind(package, T_TABLE)) {
+    zx_value loaded = index_value(package, zxv_string("loaded"));
+    if (is_kind(loaded, T_TABLE)) {
+      set_index_entry(loaded, zxv_string("math"), table);
+    }
+  }
+  math_bound = 1;
+  return table;
+}
+
 static void zx_module_init(void) {
   zxv_export("for_number", zxv_callback(for_number));
   zxv_export("index", zxv_callback(index_entry));
@@ -1450,4 +1791,5 @@ static void zx_module_init(void) {
   zxv_export("table", zxv_bind(table_entry, undefined()));
   zxv_export("values", zxv_bind(values_entry, undefined()));
   zxv_export("concat", zxv_bind(concat_entry, undefined()));
+  zxv_export("math_open", zxv_bind(math_open, undefined()));
 }
