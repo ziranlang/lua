@@ -23,14 +23,48 @@ static zx_value bit_result(uint32_t value) {
   return zxv_number((double)(int32_t)value);
 }
 
+static uint32_t bit_of(double number) {
+  union {
+    double d;
+    uint64_t u;
+  } bits;
+
+  bits.d = number + 6755399441055744.0;
+  return (uint32_t)bits.u;
+}
+
+/* The common calls pass plain numbers: read them directly. Anything else,
+ * including strings and result packs, takes the general argument path. */
+static int bit_numbers(zx_value arguments, unsigned count, uint32_t *out) {
+  if (zxv_length(arguments) != (double)count) {
+    return 0;
+  }
+  for (unsigned i = 0; i < count; i++) {
+    zx_value item = zxv_get(arguments, zxv_number((double)i));
+    if (!is_kind(item, T_NUMBER)) {
+      return 0;
+    }
+    out[i] = bit_of(zxv_as_number(item));
+  }
+  return 1;
+}
+
 static zx_value bit_tobit(zx_value context, zx_value arguments) {
   (void)context;
+  uint32_t fast[1];
+  if (bit_numbers(arguments, 1, fast)) {
+    return bit_result(fast[0]);
+  }
   List list = list_of(arguments);
   return bit_result(bit_argument(arguments, list, 0, "tobit"));
 }
 
 static zx_value bit_bnot(zx_value context, zx_value arguments) {
   (void)context;
+  uint32_t fast[1];
+  if (bit_numbers(arguments, 1, fast)) {
+    return bit_result(~fast[0]);
+  }
   List list = list_of(arguments);
   return bit_result(~bit_argument(arguments, list, 0, "bnot"));
 }
@@ -46,6 +80,12 @@ static zx_value bit_bswap(zx_value context, zx_value arguments) {
 /* band, bor and bxor take one or more arguments and check every one before
  * combining them. */
 static zx_value bit_fold(zx_value arguments, int operation, const char *function) {
+  uint32_t fast[2];
+  if (bit_numbers(arguments, 2, fast)) {
+    return bit_result(operation == 0   ? fast[0] & fast[1]
+                      : operation == 1 ? fast[0] | fast[1]
+                                       : fast[0] ^ fast[1]);
+  }
   List list = list_of(arguments);
   unsigned count = list.total ? list.total : 1;
   uint32_t value = bit_argument(arguments, list, 0, function);
@@ -75,9 +115,15 @@ static zx_value bit_bxor(zx_value context, zx_value arguments) {
 
 /* Shift counts use their low five bits. */
 static zx_value bit_shift(zx_value arguments, int kind, const char *function) {
-  List list = list_of(arguments);
-  uint32_t value = bit_argument(arguments, list, 0, function);
-  uint32_t amount = bit_argument(arguments, list, 1, function) & 31u;
+  uint32_t fast[2], value, amount;
+  if (bit_numbers(arguments, 2, fast)) {
+    value = fast[0];
+    amount = fast[1] & 31u;
+  } else {
+    List list = list_of(arguments);
+    value = bit_argument(arguments, list, 0, function);
+    amount = bit_argument(arguments, list, 1, function) & 31u;
+  }
   switch (kind) {
   case 0:
     return bit_result(value << amount);

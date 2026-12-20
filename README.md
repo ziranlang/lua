@@ -33,7 +33,8 @@ binds the family once per state with raw stores into the globals and
 `base` holds the base library functions the adapter owns, so far
 `tonumber`. `bit` is LuaJIT's bit library. Arguments convert like `tonumber` and then
 to 32 bits as LuaJIT does: rounding to the nearest integer, ties to even,
-modulo 2^32. Shift counts keep their low five bits. `tohex(x, n)` writes
+modulo 2^32. Shift counts keep their low five bits. Calls with plain
+number arguments read them directly. `tohex(x, n)` writes
 `|n|` digits (8 by default, at most 254) in uppercase when `n` is
 negative.
 
