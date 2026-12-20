@@ -749,11 +749,26 @@ static int concatenable(zx_value value) {
 }
 
 /* Builds the byte string for a maximal run of concatenable pieces with a
- * callback result in the last slot. */
+ * callback result in the last slot. Begins from the first piece itself:
+ * string values are immutable, so reusing the handle is unobservable and
+ * saves the empty seed plus its concatenation on every call. */
 static zx_value join(const zx_value *values, unsigned count, zx_value last) {
   char number_text[40];
-  zx_value result = zxv_string("");
-  for (unsigned i = 0; i < count; i++) {
+  unsigned i = 0;
+  zx_value result;
+  if (count) {
+    zx_value first = 1 == count ? last : values[0];
+    if (is_kind(first, T_NUMBER)) {
+      format_number(zxv_as_number(first), number_text);
+      result = zxv_as_bytes(zxv_string(number_text));
+    } else {
+      result = zxv_as_bytes(first);
+    }
+    i = 1;
+  } else {
+    result = zxv_as_bytes(zxv_string(""));
+  }
+  for (; i < count; i++) {
     zx_value value = i + 1 == count ? last : values[i];
     zx_value part;
     if (is_kind(value, T_NUMBER)) {
@@ -774,8 +789,11 @@ static zx_value concat_body(zx_value arguments) {
   if (!count) {
     return zxv_as_bytes(zxv_string(""));
   }
-  /* Copy into a contiguous span so runs can borrow neighbouring pieces. */
-  zx_value *items = malloc((count ? count : 1) * sizeof *items);
+  /* Copy into a contiguous span so runs can borrow neighbouring pieces.
+     Most calls carry a handful of operands: keep those on the stack. */
+  zx_value stack_items[8];
+  zx_value *items =
+      count <= 8 ? stack_items : malloc((count ? count : 1) * sizeof *items);
   for (unsigned i = 0; i < count; i++) {
     items[i] = list_item(arguments, list.fixed, i);
   }
@@ -798,14 +816,18 @@ static zx_value concat_body(zx_value arguments) {
     }
     if (is_nothing(handler)) {
       char buffer[64];
-      free(items);
+      if (items != stack_items) {
+        free(items);
+      }
       return fail("attempt to concatenate a ",
                   type_name(concatenable(left) ? right : left, buffer), " value", "");
     }
     right = first(zxv_call2(handler, left, right));
     at--;
   }
-  free(items);
+  if (items != stack_items) {
+    free(items);
+  }
   return is_kind(right, T_NUMBER) ? join(&right, 1, right) : right;
 }
 

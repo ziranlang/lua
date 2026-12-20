@@ -324,6 +324,29 @@ static unsigned format_number(double number, char *out) {
     out[2] = 0;
     return negative ? 2 : 1;
   }
+  /* Exact fast path for integral values under 1e14: %.14g prints plain
+     digits there, and such doubles hold the integer exactly, so the limb
+     and 5^-exponent loops can be skipped for the common small-integer
+     pieces of concatenation and tostring. */
+  double integral = negative ? -number : number;
+  if (integral < 1e14 && integral == floor(integral)) {
+    uint64_t value = (uint64_t)integral;
+    char reversed[24];
+    unsigned n = 0;
+    do {
+      reversed[n++] = (char)('0' + (unsigned)(value % 10u));
+      value /= 10u;
+    } while (value);
+    unsigned written = 0;
+    if (negative) {
+      out[written++] = '-';
+    }
+    while (n) {
+      out[written++] = reversed[--n];
+    }
+    out[written] = 0;
+    return written;
+  }
   /* Exact form mantissa * 2^exponent. Halving and doubling are exact. */
   double scaled = negative ? -number : number;
   int exponent = 0;
