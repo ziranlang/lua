@@ -119,6 +119,98 @@ static int lua_number_word(const char *text, const char *word) {
   return (int)i;
 }
 
+/* Exact powers of ten: every one up to 10^22 is a double. */
+static const double lua_number_powers[23] = {
+    1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
+    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+
+/* Clinger's fast path: at most fifteen significant digits form an exact
+ * double, and so does 10^|exponent| up to 22, so one IEEE multiplication or
+ * division rounds the exact quotient correctly. Other inputs return 0. */
+static int lua_number_exact(const char *digits, size_t count, int64_t exponent,
+                            double *out) {
+  while (count && *digits == '0') {
+    digits++;
+    count--;
+  }
+  /* Trailing zeros move into the exponent, as 1500e-2 is 15e0. */
+  while (count && digits[count - 1] == '0' && exponent < 22) {
+    count--;
+    exponent++;
+  }
+  if (count > 15 || exponent > 22 || exponent < -22) {
+    return 0;
+  }
+  uint64_t mantissa = 0;
+  for (size_t i = 0; i < count; i++) {
+    mantissa = mantissa * 10 + (uint64_t)(digits[i] - '0');
+  }
+  *out = exponent >= 0 ? (double)mantissa * lua_number_powers[exponent]
+                       : (double)mantissa / lua_number_powers[-exponent];
+  return 1;
+}
+
+/* The common decimal form in one pass, without helper calls: blanks, a
+ * sign, at most fifteen significant digits with an optional fraction and an
+ * exponent leaving the scale within 22, blanks. Such a number is exact in
+ * one IEEE operation. Returns 0 for anything else, which the full grammar
+ * then reads. */
+static int lua_number_simple(const char *p, double *out) {
+  while (*p == ' ' || (*p >= '\t' && *p <= '\r')) {
+    p++;
+  }
+  int negative = *p == '-';
+  if (*p == '-' || *p == '+') {
+    p++;
+  }
+  double mantissa = 0.0;
+  int significant = 0, scale = 0, seen = 0;
+  for (; *p >= '0' && *p <= '9'; p++) {
+    seen = 1;
+    if (mantissa != 0.0 || *p != '0') {
+      mantissa = mantissa * 10.0 + (double)(*p - '0');
+      significant++;
+    }
+  }
+  if (*p == '.') {
+    for (p++; *p >= '0' && *p <= '9'; p++) {
+      seen = 1;
+      if (mantissa != 0.0 || *p != '0') {
+        mantissa = mantissa * 10.0 + (double)(*p - '0');
+        significant++;
+      }
+      scale--;
+    }
+  }
+  if (seen && (*p == 'e' || *p == 'E')) {
+    const char *look = p + 1;
+    int sign = *look == '-' ? -1 : 1;
+    if (*look == '+' || *look == '-') {
+      look++;
+    }
+    if (*look >= '0' && *look <= '9') {
+      int exponent = 0;
+      for (; *look >= '0' && *look <= '9'; look++) {
+        if (exponent < 10000) {
+          exponent = exponent * 10 + (*look - '0');
+        }
+      }
+      scale += sign * exponent;
+      p = look;
+    }
+  }
+  while (*p == ' ' || (*p >= '\t' && *p <= '\r')) {
+    p++;
+  }
+  if (!seen || *p || significant > 15 || scale < -22 || scale > 22) {
+    return 0;
+  }
+  double magnitude = scale >= 0 ? mantissa * lua_number_powers[scale]
+                                : mantissa / lua_number_powers[-scale];
+  *out = negative ? -magnitude : magnitude;
+  return 1;
+}
+
 /* Parses one C-locale strtod number at TEXT: decimal or hexadecimal
  * significands with optional fractions and exponents, inf, infinity and
  * nan with an optional (n-char-sequence). Digits convert exactly through the
@@ -217,69 +309,65 @@ static const char *lua_number_scan(const char *text, char *digits, double *out) 
       at = look;
     }
   }
-  double magnitude = hex ? ziran_radix_scaled(digits, count, 4, exponent - 4 * fraction)
-                         : ziran_decimal(digits, count, exponent - fraction);
+  double magnitude;
+  if (hex) {
+    magnitude = ziran_radix_scaled(digits, count, 4, exponent - 4 * fraction);
+  } else if (!lua_number_exact(digits, count, exponent - fraction, &magnitude)) {
+    magnitude = ziran_decimal(digits, count, exponent - fraction);
+  }
   *out = negative ? -magnitude : magnitude;
   return at;
 }
 
 /* Lua's string-to-number conversion (luaO_str2d over the C library strtod):
  * optional surrounding whitespace around one complete strtod number in the
- * C locale, plus LuaJIT's 0b binary integers. Lua 5.1 reads the string as C
- * text, so a NUL byte ends it. Unsigned decimal integers of at most fifteen
- * digits take a direct exact path. Bytes outside ASCII never form a number. */
+ * C locale, plus LuaJIT's 0b binary integers. The string arrives as C text
+ * in one bulk copy, so a NUL byte ends it as Lua 5.1 reads C strings, and
+ * any byte outside ASCII ends the number. Unsigned decimal integers of at
+ * most fifteen digits take a direct exact path. */
 static int lua_string_number(zx_value value, double *out) {
-  double length_value = zxv_length(value);
-  if (!(length_value >= 0.0) || length_value > 1000000000.0) {
-    return 0;
-  }
-  unsigned length = (unsigned)length_value;
-  if (length && length <= 15) {
-    uint64_t integer = 0;
-    unsigned i = 0;
-    for (; i < length; i++) {
-      double unit = zxv_char_code(value, (double)i);
-      if (!(unit >= '0' && unit <= '9')) {
-        break;
-      }
-      integer = integer * 10 + (uint64_t)(unit - '0');
-    }
-    if (i == length) {
-      *out = (double)integer;
-      return 1;
-    }
-  }
-  char small[2 * 201];
-  char *text = length <= 200 ? small : malloc(2 * (size_t)length + 2);
+  char *text = zxv_utf8(value);
   if (!text) {
+    fail("not enough memory", "", "", "");
     return 0;
   }
-  char *digits = text + length + 1;
-  int ok = 1;
-  unsigned used = 0;
-  for (; ok && used < length; used++) {
-    double unit = zxv_char_code(value, (double)used);
-    if (unit == 0.0) {
-      break;
-    }
-    ok = unit >= 1.0 && unit <= 127.0;
-    text[used] = (char)unit;
+  size_t length = 0;
+  uint64_t integer = 0;
+  for (; text[length] >= '0' && text[length] <= '9'; length++) {
+    integer = integer * 10 + (uint64_t)(text[length] - '0');
   }
-  text[used] = 0;
+  if (length && length <= 15 && !text[length]) {
+    free(text);
+    *out = (double)integer;
+    return 1;
+  }
+  if (lua_number_simple(text, out)) {
+    free(text);
+    return 1;
+  }
+  length += strlen(text + length);
+  char small[201];
+  char *digits = length < sizeof small ? small : malloc(length + 1);
+  if (!digits) {
+    free(text);
+    fail("not enough memory", "", "", "");
+    return 0;
+  }
   const char *start = text;
   while (lua_number_space(*start)) {
     start++;
   }
   double number = 0.0;
-  const char *end = ok ? lua_number_scan(start, digits, &number) : start;
-  ok = end != start;
+  const char *end = lua_number_scan(start, digits, &number);
+  int ok = end != start;
   while (lua_number_space(*end)) {
     end++;
   }
   ok = ok && !*end;
-  if (text != small) {
-    free(text);
+  if (digits != small) {
+    free(digits);
   }
+  free(text);
   if (ok) {
     *out = number;
   }

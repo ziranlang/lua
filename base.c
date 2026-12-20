@@ -35,24 +35,14 @@ static int base_digit(int c) {
 }
 
 /* strtoul over the string's bytes up to the first NUL, as C sees a Lua
- * string: leading whitespace, an optional sign, a 0x prefix in base 16,
+ * string (one bulk copy): leading whitespace, an optional sign, a 0x prefix in base 16,
  * at least one digit, saturation at 2^64 - 1 and modular negation. Only
  * trailing whitespace may follow. */
 static zx_value base_unsigned(zx_value text, int base) {
-  unsigned length = (unsigned)zxv_length(text);
-  char *bytes = malloc((size_t)length + 1);
+  char *bytes = zxv_utf8(text);
   if (!bytes) {
     return fail("not enough memory", "", "", "");
   }
-  unsigned used = 0;
-  for (; used < length; used++) {
-    int unit = (int)zxv_char_code(text, (double)used);
-    if (!unit) {
-      break;
-    }
-    bytes[used] = (char)unit;
-  }
-  bytes[used] = 0;
   const char *at = bytes;
   while (base_space(*at)) {
     at++;
@@ -97,6 +87,18 @@ static zx_value base_unsigned(zx_value text, int base) {
  * text first) and then a base from 2 to 36. Anything else is nil. */
 static zx_value base_tonumber(zx_value context, zx_value arguments) {
   (void)context;
+  /* The common call, one number or numeric string, reads its argument
+   * directly. Anything else, including a result pack, takes the full path. */
+  if (zxv_length(arguments) == 1.0) {
+    zx_value only = zxv_get(arguments, zxv_number(0.0));
+    double converted;
+    if (is_kind(only, T_NUMBER)) {
+      return only;
+    }
+    if (is_kind(only, T_STRING) && lua_string_number(only, &converted)) {
+      return zxv_number(converted);
+    }
+  }
   List list = list_of(arguments);
   long long base = base_optional_int(arguments, list, 1, 10, "tonumber");
   zx_value value = library_argument(arguments, list, 0);

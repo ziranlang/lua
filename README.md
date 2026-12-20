@@ -48,7 +48,10 @@ an optional `(n-char-sequence)`, in any case and with a sign. LuaJIT's `0b`
 binary integers of at most 64 digits are accepted too. A NUL byte ends the
 text, as Lua 5.1 reads its strings as C text. Decimal and hexadecimal digits
 round once and exactly through the `ziran/math` decimal and radix cores,
-including subnormals and overflow to infinity.
+including subnormals and overflow to infinity. The string arrives in one
+bulk copy (`zxv_utf8`). Plain decimal integers of up to fifteen digits, and
+decimals with at most fifteen significant digits and a scale within 22,
+convert in one pass with a single exact IEEE operation.
 
 `tonumber(s, base)` with a base other than 10 follows Lua 5.1's `strtoul`:
 whitespace, a sign, an optional `0x` in base 16 and at least one digit,
