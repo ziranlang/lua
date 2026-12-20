@@ -4,8 +4,11 @@
  * include this header, so each compiled module carries the same rules. */
 #ifndef ZIRAN_LUA_VALUE_H
 #define ZIRAN_LUA_VALUE_H
+#include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <zx.h>
+#include "../math/decimal.h"
 
 /* ZxValue type numbers, shared by every runner. */
 enum {
@@ -95,213 +98,192 @@ static const char *type_name(zx_value value, char *buffer) {
   }
 }
 
-/*strtod-equivalent decimal conversion -------------------------------------*/
+/*strtod-equivalent conversion ---------------------------------------------*/
 
-/* Exact decimal powers of ten as doubles: 1e0 through 1e18, each exactly
- * representable and small enough for exact 64-bit scaling. */
-static const double decimal_powers[19] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,
-                                          1e7,  1e8,  1e9,  1e10, 1e11, 1e12, 1e13,
-                                          1e14, 1e15, 1e16, 1e17, 1e18};
-
-/* Correctly rounds a decimal of at most nineteen significant digits,
- * times a power of ten, to the nearest double. Small exponents scale the
- * 64-bit mantissa exactly and round once. Large exponents scale the
- * already-rounded mantissa through exact power-of-ten doubles, which
- * saturates past the double range as the C library conversion does. */
-static double decimal_to_double(uint64_t mantissa, int exponent) {
-  if (!mantissa) {
-    return 0.0;
-  }
-  uint64_t scaled = mantissa;
-  while (exponent > 0) {
-    int step = exponent > 18 ? 18 : exponent;
-    uint64_t factor = (uint64_t)decimal_powers[step];
-    if (scaled > UINT64_MAX / factor) {
-      break;
-    }
-    scaled *= factor;
-    exponent -= step;
-  }
-  double value = (double)scaled;
-  while (exponent > 0) {
-    int step = exponent > 18 ? 18 : exponent;
-    value *= decimal_powers[step];
-    exponent -= step;
-  }
-  while (exponent < 0) {
-    int step = exponent < -18 ? 18 : -exponent;
-    value /= decimal_powers[step];
-    exponent += step;
-  }
-  return value;
+static int lua_number_space(int c) {
+  return c == ' ' || (c >= '\t' && c <= '\r');
 }
 
-/* Lua tonumber on engine semantics: numbers pass; strings of at most 200
- * units of ASCII text parse as plain decimal integers of at most fifteen
- * digits, hex integers with libc saturation and sign handling, or decimal
- * fractions and exponents through a correctly rounded conversion. */
+static int lua_number_digit(int c, int hex) {
+  return (c >= '0' && c <= '9') || (hex && (c | 32) >= 'a' && (c | 32) <= 'f');
+}
+
+/* Case-insensitive prefix match of a lowercase word. */
+static int lua_number_word(const char *text, const char *word) {
+  unsigned i = 0;
+  for (; word[i]; i++) {
+    if ((text[i] | 32) != word[i]) {
+      return 0;
+    }
+  }
+  return (int)i;
+}
+
+/* Parses one C-locale strtod number at TEXT: decimal or hexadecimal
+ * significands with optional fractions and exponents, inf, infinity and
+ * nan with an optional (n-char-sequence). Digits convert exactly through the
+ * shared math core. Returns the end of the number, or TEXT when none
+ * starts there. DIGITS has room for every character of TEXT. */
+static const char *lua_number_scan(const char *text, char *digits, double *out) {
+  const char *at = text;
+  int negative = *at == '-';
+  if (*at == '-' || *at == '+') {
+    at++;
+  }
+  /* LuaJIT's binary integers: 0b and at most 64 significant digits. */
+  if (at[0] == '0' && (at[1] | 32) == 'b' && (at[2] == '0' || at[2] == '1')) {
+    at += 2;
+    while (*at == '0') {
+      at++;
+    }
+    uint64_t bits = 0;
+    unsigned count = 0;
+    for (; *at == '0' || *at == '1'; at++, count++) {
+      bits = (bits << 1) | (uint64_t)(*at - '0');
+    }
+    if (count > 64) {
+      return text;
+    }
+    *out = negative ? -(double)bits : (double)bits;
+    return at;
+  }
+  int hex =
+      at[0] == '0' && (at[1] | 32) == 'x' &&
+      (lua_number_digit(at[2], 1) || (at[2] == '.' && lua_number_digit(at[3], 1)));
+  if (!hex && !lua_number_digit(*at, 0) &&
+      !(*at == '.' && lua_number_digit(at[1], 0))) {
+    int length = lua_number_word(at, "infinity");
+    if (!length) {
+      length = lua_number_word(at, "inf");
+    }
+    if (length) {
+      *out = negative ? -INFINITY : INFINITY;
+      return at + length;
+    }
+    if (lua_number_word(at, "nan")) {
+      at += 3;
+      if (*at == '(') {
+        const char *close = at + 1;
+        while (lua_number_digit(*close, 0) ||
+               ((*close | 32) >= 'a' && (*close | 32) <= 'z') || *close == '_') {
+          close++;
+        }
+        if (*close == ')') {
+          at = close + 1;
+        }
+      }
+
+      /* The C library's quiet NaN has a clear sign bit; NAN in some C
+         headers is 0.0/0.0, which x86 produces with the sign set. */
+      union {
+        uint64_t bits;
+        double value;
+      } nan = {UINT64_C(0x7ff8000000000000)};
+
+      *out = negative ? -nan.value : nan.value;
+      return at;
+    }
+    return text;
+  }
+  if (hex) {
+    at += 2;
+  }
+  size_t count = 0;
+  int64_t fraction = 0;
+  for (; lua_number_digit(*at, hex); at++) {
+    digits[count++] = *at;
+  }
+  if (*at == '.') {
+    for (at++; lua_number_digit(*at, hex); at++) {
+      digits[count++] = *at;
+      fraction++;
+    }
+  }
+  /* The exponent counts only when at least one digit follows its marker. */
+  int64_t exponent = 0;
+  if ((*at | 32) == (hex ? 'p' : 'e')) {
+    const char *look = at + 1;
+    int sign = *look == '-' ? -1 : 1;
+    if (*look == '+' || *look == '-') {
+      look++;
+    }
+    if (lua_number_digit(*look, 0)) {
+      for (; lua_number_digit(*look, 0); look++) {
+        if (exponent < 1000000000) {
+          exponent = exponent * 10 + (*look - '0');
+        }
+      }
+      exponent *= sign;
+      at = look;
+    }
+  }
+  double magnitude = hex ? ziran_radix_scaled(digits, count, 4, exponent - 4 * fraction)
+                         : ziran_decimal(digits, count, exponent - fraction);
+  *out = negative ? -magnitude : magnitude;
+  return at;
+}
+
+/* Lua's string-to-number conversion (luaO_str2d over the C library strtod):
+ * optional surrounding whitespace around one complete strtod number in the
+ * C locale, plus LuaJIT's 0b binary integers. Lua 5.1 reads the string as C
+ * text, so a NUL byte ends it. Unsigned decimal integers of at most fifteen
+ * digits take a direct exact path. Bytes outside ASCII never form a number. */
 static int lua_string_number(zx_value value, double *out) {
   double length_value = zxv_length(value);
-  if (!(length_value >= 0.0) || length_value > 200.0) {
+  if (!(length_value >= 0.0) || length_value > 1000000000.0) {
     return 0;
   }
   unsigned length = (unsigned)length_value;
-  char text[201];
-  for (unsigned i = 0; i < length; i++) {
-    double unit = zxv_char_code(value, (double)i);
-    if (!(unit >= 1.0 && unit <= 127.0)) {
-      return 0;
-    }
-    text[i] = (char)unit;
-  }
-  text[length] = 0;
-  /* Unsigned decimal integers of at most fifteen digits are exact. */
   if (length && length <= 15) {
     uint64_t integer = 0;
     unsigned i = 0;
     for (; i < length; i++) {
-      unsigned digit = (unsigned)text[i] - '0';
-      if (digit > 9) {
+      double unit = zxv_char_code(value, (double)i);
+      if (!(unit >= '0' && unit <= '9')) {
         break;
       }
-      integer = integer * 10 + digit;
+      integer = integer * 10 + (uint64_t)(unit - '0');
     }
     if (i == length) {
       *out = (double)integer;
       return 1;
     }
   }
-  const char *start = text;
-  while (*start == ' ' || (*start >= '\t' && *start <= '\r')) {
-    start++;
-  }
-  const char *digits = start + (*start == '-' || *start == '+');
-  int negative = *start == '-';
-  double number = 0.0;
-  const char *end = text;
-  if (digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X')) {
-    /* The C library conversion in base 16: its own whitespace and sign,
-     * one nested 0x prefix, saturation while consuming every hex digit. */
-    const char *hex = digits + 2;
-    while (*hex == ' ' || (*hex >= '\t' && *hex <= '\r')) {
-      hex++;
-    }
-    int flip = *hex == '-';
-    if (*hex == '+' || *hex == '-') {
-      hex++;
-    }
-    if (hex[0] == '0' && (hex[1] == 'x' || hex[1] == 'X')) {
-      hex += 2;
-    }
-    uint64_t integer = 0;
-    int saturated = 0;
-    for (; (*hex >= '0' && *hex <= '9') || ((*hex | 32) >= 'a' && (*hex | 32) <= 'f');
-         hex++) {
-      unsigned digit =
-          *hex <= '9' ? (unsigned)(*hex - '0') : (unsigned)((*hex | 32) - 'a' + 10);
-      if (integer > (UINT64_MAX - digit) / 16) {
-        saturated = 1;
-      } else {
-        integer = integer * 16 + digit;
-      }
-    }
-    if (hex == digits + 2) {
-      return 0;
-    }
-    if (saturated) {
-      integer = UINT64_MAX;
-    }
-    if (flip) {
-      integer = ~integer + 1;
-    }
-    number = (double)integer;
-    if (negative) {
-      number = -number;
-    }
-    end = hex;
-  } else {
-    if (!((*digits >= '0' && *digits <= '9') || *digits == '.')) {
-      return 0;
-    }
-    /* Decimal digits with an optional fraction and exponent. The mantissa
-       keeps nineteen significant digits; later digits round half up into
-       the nineteenth, which keeps every double round trip exact. */
-    const char *at = digits;
-    uint64_t mantissa = 0;
-    unsigned kept = 0;
-    int sticky = 0, exponent = 0;
-    for (; *at >= '0' && *at <= '9'; at++) {
-      unsigned digit = (unsigned)(*at - '0');
-      if (mantissa || digit) {
-        if (kept < 19) {
-          mantissa = mantissa * 10 + digit;
-          kept++;
-        } else {
-          sticky |= digit != 0;
-          exponent++;
-        }
-      }
-    }
-    if (*at == '.') {
-      at++;
-      for (; *at >= '0' && *at <= '9'; at++) {
-        unsigned digit = (unsigned)(*at - '0');
-        if (mantissa || digit) {
-          if (kept < 19) {
-            mantissa = mantissa * 10 + digit;
-            kept++;
-            exponent--;
-          } else {
-            sticky |= digit != 0;
-          }
-        } else {
-          exponent--;
-        }
-      }
-    }
-    /* A zero mantissa is valid when there was at least one digit. */
-    if (!kept && at == digits + 1 && *digits == '.') {
-      return 0;
-    }
-    if (sticky) {
-      mantissa++;
-      if (mantissa == 10000000000000000000ULL) {
-        mantissa /= 10;
-        exponent++;
-      }
-    }
-    if (*at == 'e' || *at == 'E') {
-      const char *look = at + 1;
-      int exponent_sign = 1;
-      if (*look == '+' || *look == '-') {
-        exponent_sign = *look == '-' ? -1 : 1;
-        look++;
-      }
-      if (*look >= '0' && *look <= '9') {
-        long extra = 0;
-        for (; *look >= '0' && *look <= '9'; look++) {
-          if (extra < 100000) {
-            extra = extra * 10 + (*look - '0');
-          }
-        }
-        exponent += exponent_sign * (int)extra;
-        at = look;
-      }
-    }
-    end = at;
-    number = decimal_to_double(mantissa, exponent);
-    if (negative) {
-      number = -number;
-    }
-  }
-  while (*end == ' ' || (*end >= '\t' && *end <= '\r')) {
-    end++;
-  }
-  if (*end) {
+  char small[2 * 201];
+  char *text = length <= 200 ? small : malloc(2 * (size_t)length + 2);
+  if (!text) {
     return 0;
   }
-  *out = number;
-  return 1;
+  char *digits = text + length + 1;
+  int ok = 1;
+  unsigned used = 0;
+  for (; ok && used < length; used++) {
+    double unit = zxv_char_code(value, (double)used);
+    if (unit == 0.0) {
+      break;
+    }
+    ok = unit >= 1.0 && unit <= 127.0;
+    text[used] = (char)unit;
+  }
+  text[used] = 0;
+  const char *start = text;
+  while (lua_number_space(*start)) {
+    start++;
+  }
+  double number = 0.0;
+  const char *end = ok ? lua_number_scan(start, digits, &number) : start;
+  ok = end != start;
+  while (lua_number_space(*end)) {
+    end++;
+  }
+  ok = ok && !*end;
+  if (text != small) {
+    free(text);
+  }
+  if (ok) {
+    *out = number;
+  }
+  return ok;
 }
 
 /*%.14g number formatting ---------------------------------------------------*/
@@ -319,12 +301,13 @@ static unsigned format_number(double number, char *out) {
   bits.d = number;
   int negative = (int)(bits.u >> 63);
   if (number != number) {
-    out[0] = negative ? '-' : 0;
-    out[1] = 'n';
-    out[2] = 'a';
-    out[3] = 'n';
-    out[4] = 0;
-    return negative ? 4 : 3;
+    const char *text = negative ? "-nan" : "nan";
+    unsigned length = 0;
+    for (; text[length]; length++) {
+      out[length] = text[length];
+    }
+    out[length] = 0;
+    return length;
   }
   if (number != 0.0 && number * 2.0 == number) {
     const char *text = negative ? "-inf" : "inf";

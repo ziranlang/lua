@@ -30,7 +30,8 @@ exports `open`, which the chunk prologue calls after the math family. It
 binds the family once per state with raw stores into the globals and
 `package.loaded`, and leaves provided environments unchanged.
 
-`bit` is LuaJIT's bit library. Arguments convert like `tonumber` and then
+`base` holds the base library functions the adapter owns, so far
+`tonumber`. `bit` is LuaJIT's bit library. Arguments convert like `tonumber` and then
 to 32 bits as LuaJIT does: rounding to the nearest integer, ties to even,
 modulo 2^32. Shift counts keep their low five bits. `tohex(x, n)` writes
 `|n|` digits (8 by default, at most 254) in uppercase when `n` is
@@ -38,10 +39,21 @@ negative.
 
 ## Number parsing
 
-Plain decimal integers of up to fifteen digits convert exactly. Hex
-integers follow the C library conversion, including saturation at the
-64-bit maximum. Decimal fractions and exponents keep nineteen
-significant digits and round through exact power-of-ten doubles.
+`lua_string_number` in `value.h` is Lua's one string-to-number conversion:
+`tonumber`, arithmetic and numeric `for` coercion and the library
+families all use it. It accepts one C-locale `strtod` number with optional
+surrounding whitespace: decimal or hexadecimal significands with optional
+fractions and exponents (`0x1p4`, `0x.8`), `inf`, `infinity` and `nan` with
+an optional `(n-char-sequence)`, in any case and with a sign. LuaJIT's `0b`
+binary integers of at most 64 digits are accepted too. A NUL byte ends the
+text, as Lua 5.1 reads its strings as C text. Decimal and hexadecimal digits
+round once and exactly through the `ziran/math` decimal and radix cores,
+including subnormals and overflow to infinity.
+
+`tonumber(s, base)` with a base other than 10 follows Lua 5.1's `strtoul`:
+whitespace, a sign, an optional `0x` in base 16 and at least one digit,
+saturating at 2^64 - 1 and negating modulo 2^64. Bases outside 2 to 36 are
+an error after the string check. `tonumber` lives in the `base` entry.
 
 ## License
 

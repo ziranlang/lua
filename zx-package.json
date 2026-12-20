@@ -9,6 +9,10 @@
       "source": "lua.c",
       "kind": "library"
     },
+    "base": {
+      "source": "base.c",
+      "kind": "library"
+    },
     "bit": {
       "source": "bit.c",
       "kind": "library"
