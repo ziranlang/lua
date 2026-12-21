@@ -71,6 +71,23 @@ for end of file, and a negative, NaN, infinite or out-of-range count reads
 to the end, where LuaJIT fails with "not enough memory". `setvbuf` sizes
 and `seek` offsets take the same C conversion. A guest has no `io` library.
 
+`string` works on byte strings and gives every string the metatable whose
+`__index` is the `string` table, so a program links it whenever it can call
+a string method. Patterns run on the shared `ziran/text` matcher. A search
+copies its subject to linear memory once and reuses that copy while the next
+search names the same string, so a parser stepping through one long text
+copies it once. `sub` and short `byte` ranges read code units directly. The
+byte functions produce strings in one bulk operation (`zxv_bytes_from`).
+
+`format` follows C's `printf` as Lua 5.1 calls it: ties round to even
+(`%.0f` of 2.5 is `2`), digits are exact for every double, `%q` writes `\r`
+and `\000`, width and precision take at most two digits, and a conversion
+past the last argument has "no value". LuaJIT's extensions stay: `%a` with
+normalized subnormals, `rep`'s separator, and `%s` converting any value as
+`tostring` does, including a number from `__tostring`. `find` clips its
+start to the string, so `("abc"):find("", 10)` matches at 4, and a trailing
+`%` in a `gsub` replacement adds a NUL byte, as both Lua 5.1 and LuaJIT do.
+
 ## Number parsing
 
 `lua_string_number` in `value.h` is Lua's one string-to-number conversion:

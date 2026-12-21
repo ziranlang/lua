@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Move the `string` library into its own family over neutral byte-string
+  builtins, with patterns on the shared `ziran/text` matcher and exact
+  `printf` digits from `ziran/math`. `format` now rounds ties to even, pads
+  `%c`, writes `%a` subnormals normalized and reports a missing argument as
+  "no value". `find` clips its start to the string, `gsub` treats a trailing
+  `%` as a NUL byte, a nil argument reads "got nil", `%b` without
+  delimiters reports "unbalanced pattern", and `%s` takes a number from
+  `__tostring`.
+- Keep the result of concatenating byte strings a byte string, so
+  `"x" .. string.char(233)` stays one byte per character instead of turning
+  into text that later re-encodes as UTF-8.
+
 - Avoid allocating sequence and error storage on ordinary Lua table reads.
   When an `__index` chain reaches an invalid value, report its type without
   attributing it to the original variable.

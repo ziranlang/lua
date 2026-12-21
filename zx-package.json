@@ -24,6 +24,10 @@
     "os": {
       "source": "os.c",
       "kind": "library"
+    },
+    "string": {
+      "source": "string.c",
+      "kind": "library"
     }
   },
   "assets": [

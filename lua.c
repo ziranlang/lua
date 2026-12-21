@@ -938,7 +938,9 @@ static zx_value join(const zx_value *values, unsigned count, zx_value last) {
     }
     result = zxv_concat(result, part);
   }
-  return result;
+  /* Every part was a byte string, so the joined units are bytes: mark the
+     fresh result as one without re-encoding it. */
+  return count > 1 ? zxv_as_literal_bytes(result) : result;
 }
 
 /* The entries receive the values as arguments; the last may be a pack. */

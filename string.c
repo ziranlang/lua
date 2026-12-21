@@ -1,0 +1,1182 @@
+/* The Lua string library: byte, char, find, format, gmatch, gsub, len,
+ * lower, match, rep, reverse, sub and upper over Lua byte strings, plus the
+ * string metatable that gives every string these methods. Patterns run on
+ * the shared matcher in ziran/text, and fixed-precision numbers on the exact
+ * digits of the shared math core. Linked only into programs that can reach
+ * the string global or a string method. */
+#include <stdint.h>
+#include <zx.h>
+#include "library.h"
+#include "../text/pattern.h"
+
+/* Arguments ----------------------------------------------------------------*/
+
+/* luaL_checklstring: a string as its bytes, or a number as its %.14g text. */
+static zx_value string_argument(zx_value arguments, List list, unsigned index,
+                                const char *function) {
+  zx_value value = library_argument(arguments, list, index);
+  if (is_kind(value, T_STRING)) {
+    return zxv_as_bytes(value);
+  }
+  if (is_kind(value, T_NUMBER)) {
+    char text[40];
+    format_number(zxv_as_number(value), text);
+    return library_text(text);
+  }
+  return library_type_error(arguments, list, index, function, "string");
+}
+
+/* luaL_checkinteger: truncated toward zero and saturated near 2^63. */
+static long long string_integer(zx_value arguments, List list, unsigned index,
+                                const char *function) {
+  double number = library_check_number(arguments, list, index, function);
+  if (number != number) {
+    return 0;
+  }
+  if (number >= 9.2e18) {
+    return 9200000000000000000LL;
+  }
+  if (number <= -9.2e18) {
+    return -9200000000000000000LL;
+  }
+  return (long long)number;
+}
+
+static long long string_optional(zx_value arguments, List list, unsigned index,
+                                 long long fallback, const char *function) {
+  if (library_is_nil(library_argument(arguments, list, index))) {
+    return fallback;
+  }
+  return string_integer(arguments, list, index, function);
+}
+
+/* Bytes --------------------------------------------------------------------*/
+
+/* A NUL-terminated copy of a byte string's bytes in one bulk operation.
+ * Embedded NULs stay; LENGTH counts every byte. */
+static char *string_copy(zx_value bytes, unsigned *length) {
+  double count = zxv_length(bytes);
+  char *data = zxv_utf8(bytes);
+  if (!data) {
+    fail("not enough memory", "", "", "");
+    return NULL;
+  }
+  *length = (unsigned)count;
+  return data;
+}
+
+/* The bytes of the latest searched subject. Strings are immutable, so a
+ * search that moves through one long subject copies it once. The view stays
+ * valid until the next string_view call, so a caller must not call back
+ * into Lua while it holds the view. */
+static zx_value view_value;
+static char *view_data;
+static unsigned view_length;
+
+static const char *string_view(zx_value bytes, unsigned *length) {
+  if (!view_data || !zxv_same(view_value, bytes)) {
+    unsigned count;
+    char *data = string_copy(bytes, &count);
+    free(view_data);
+    view_data = data;
+    view_value = bytes;
+    view_length = count;
+  }
+  *length = view_length;
+  return view_data;
+}
+
+/* Lua string positions: negative ones count from the end, then the range
+ * is clipped to the string. */
+static void string_range(long long *start, long long *end, long long length) {
+  if (*start < 0) {
+    *start = length + *start + 1;
+  }
+  if (*end < 0) {
+    *end = length + *end + 1;
+  }
+  if (*start < 1) {
+    *start = 1;
+  }
+  if (*end > length) {
+    *end = length;
+  }
+}
+
+typedef struct {
+  char *data;
+  unsigned length, capacity;
+} Buffer;
+
+static void buffer_reserve(Buffer *b, unsigned extra) {
+  if (extra > 0x7fffffffu - b->length) {
+    fail("resulting string too large", "", "", "");
+  }
+  if (b->length + extra <= b->capacity) {
+    return;
+  }
+  unsigned capacity = b->capacity ? b->capacity : 64;
+  while (capacity < b->length + extra) {
+    capacity = capacity > 0x3fffffffu ? 0x7fffffffu : capacity * 2;
+  }
+  char *data = realloc(b->data, capacity);
+  if (!data) {
+    free(b->data);
+    b->data = NULL;
+    fail("not enough memory", "", "", "");
+  }
+  b->data = data;
+  b->capacity = capacity;
+}
+
+static void buffer_add(Buffer *b, const char *data, unsigned length) {
+  buffer_reserve(b, length);
+  memcpy(b->data + b->length, data, length);
+  b->length += length;
+}
+
+static void buffer_fill(Buffer *b, char c, int count) {
+  if (count <= 0) {
+    return;
+  }
+  buffer_reserve(b, (unsigned)count);
+  memset(b->data + b->length, c, (unsigned)count);
+  b->length += (unsigned)count;
+}
+
+/* The buffer's bytes as a Lua string; the buffer is released. */
+static zx_value buffer_string(Buffer *b) {
+  zx_value result = zxv_bytes_from(b->data ? b->data : "", b->length);
+  free(b->data);
+  b->data = NULL;
+  b->length = b->capacity = 0;
+  return result;
+}
+
+/* Simple functions -----------------------------------------------------------*/
+
+static zx_value string_len(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  return zxv_number(zxv_length(string_argument(arguments, list, 0, "len")));
+}
+
+static zx_value string_sub(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value bytes = string_argument(arguments, list, 0, "sub");
+  long long length = (long long)zxv_length(bytes);
+  long long start = string_integer(arguments, list, 1, "sub");
+  long long end = string_optional(arguments, list, 2, -1, "sub");
+  string_range(&start, &end, length);
+  if (start > end) {
+    return library_text("");
+  }
+  return zxv_units(bytes, (double)(start - 1), (double)(end - start + 1));
+}
+
+static zx_value string_case(zx_value arguments, int upper, const char *function) {
+  List list = list_of(arguments);
+  zx_value bytes = string_argument(arguments, list, 0, function);
+  unsigned length;
+  char *data = string_copy(bytes, &length);
+  for (unsigned i = 0; i < length; i++) {
+    char c = data[i];
+    if (upper && c >= 'a' && c <= 'z') {
+      data[i] = (char)(c - 'a' + 'A');
+    } else if (!upper && c >= 'A' && c <= 'Z') {
+      data[i] = (char)(c - 'A' + 'a');
+    }
+  }
+  zx_value result = zxv_bytes_from(data, length);
+  free(data);
+  return result;
+}
+
+static zx_value string_upper(zx_value context, zx_value arguments) {
+  (void)context;
+  return string_case(arguments, 1, "upper");
+}
+
+static zx_value string_lower(zx_value context, zx_value arguments) {
+  (void)context;
+  return string_case(arguments, 0, "lower");
+}
+
+/* rep(s, n [, sep]): n copies joined by sep, LuaJIT's separator included. */
+static zx_value string_rep(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value bytes = string_argument(arguments, list, 0, "rep");
+  long long count = string_integer(arguments, list, 1, "rep");
+  zx_value separator = library_is_nil(library_argument(arguments, list, 2))
+                           ? undefined()
+                           : string_argument(arguments, list, 2, "rep");
+  unsigned length = (unsigned)zxv_length(bytes);
+  unsigned gap = is_nothing(separator) ? 0 : (unsigned)zxv_length(separator);
+  if (count <= 0) {
+    return library_text("");
+  }
+  if (count == 1 || (!length && !gap)) {
+    return bytes;
+  }
+  const unsigned long long limit = 1ULL << 30;
+  if (length > limit || gap > limit ||
+      (unsigned long long)(count - 1) > (limit - length) / (length + gap)) {
+    return fail("resulting string too large", "", "", "");
+  }
+  unsigned total = length + (unsigned)(count - 1) * (length + gap);
+  char *out = malloc(total ? total : 1);
+  if (!out) {
+    return fail("not enough memory", "", "", "");
+  }
+  unsigned unit;
+  char *data = string_copy(bytes, &unit);
+  memcpy(out, data, length);
+  free(data);
+  if (gap) {
+    char *between = string_copy(separator, &unit);
+    memcpy(out + length, between, gap);
+    free(between);
+  }
+  /* Doubling copies of the first period fill the rest. */
+  unsigned filled = length + gap;
+  while (filled < total) {
+    unsigned step = filled <= total - filled ? filled : total - filled;
+    memcpy(out + filled, out, step);
+    filled += step;
+  }
+  zx_value result = zxv_bytes_from(out, total);
+  free(out);
+  return result;
+}
+
+static zx_value string_reverse(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value bytes = string_argument(arguments, list, 0, "reverse");
+  unsigned length;
+  char *data = string_copy(bytes, &length);
+  for (unsigned i = 0, j = length; i + 1 < j; i++, j--) {
+    char c = data[i];
+    data[i] = data[j - 1];
+    data[j - 1] = c;
+  }
+  zx_value result = zxv_bytes_from(data, length);
+  free(data);
+  return result;
+}
+
+/* byte(s [, i [, j]]): the byte values from i through j, j defaulting to i. */
+static zx_value string_byte(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value bytes = string_argument(arguments, list, 0, "byte");
+  long long length = (long long)zxv_length(bytes);
+  long long start = string_optional(arguments, list, 1, 1, "byte");
+  long long end = string_optional(arguments, list, 2, start, "byte");
+  string_range(&start, &end, length);
+  if (start > end) {
+    return zxv_pack(zxv_array_from(NULL, 0));
+  }
+  if (start == end) {
+    return zxv_number(zxv_char_code(bytes, (double)(start - 1)));
+  }
+  unsigned count = (unsigned)(end - start + 1);
+  zx_value *items = malloc(count * sizeof *items);
+  if (!items) {
+    return fail("not enough memory", "", "", "");
+  }
+  if (count <= 8) {
+    for (unsigned i = 0; i < count; i++) {
+      items[i] = zxv_number(zxv_char_code(bytes, (double)(start - 1 + i)));
+    }
+  } else {
+    unsigned viewed;
+    const char *data = string_view(bytes, &viewed);
+    for (unsigned i = 0; i < count; i++) {
+      items[i] = zxv_number((double)(unsigned char)data[start - 1 + i]);
+    }
+  }
+  zx_value result = zxv_pack(zxv_array_from(items, count));
+  free(items);
+  return result;
+}
+
+static zx_value string_char(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  char *data = malloc(list.total ? list.total : 1);
+  if (!data) {
+    return fail("not enough memory", "", "", "");
+  }
+  for (unsigned i = 0; i < list.total; i++) {
+    long long c = string_integer(arguments, list, i, "char");
+    if (c < 0 || c > 255) {
+      free(data);
+      return library_argument_error(i, "char", "invalid value");
+    }
+    data[i] = (char)c;
+  }
+  zx_value result = zxv_bytes_from(data, list.total);
+  free(data);
+  return result;
+}
+
+/* tostring -----------------------------------------------------------------*/
+
+/* The text %s gives a value: a string's bytes, a number's %.14g text, the
+ * result of a __tostring metamethod (a string, or a number as LuaJIT also
+ * takes), or the type and identity as tostring shows them. */
+static zx_value string_call;
+
+static zx_value string_text(zx_value value) {
+  char text[96];
+  if (is_kind(value, T_STRING)) {
+    return zxv_as_bytes(value);
+  }
+  zx_value meta = zxv_value_meta(value);
+  if (is_kind(meta, T_TABLE)) {
+    zx_value handler = zxv_table_get(meta, key_of(zxv_string("__tostring")));
+    if (!is_nothing(handler) && !is_kind(handler, T_NULL)) {
+      zx_value items[3] = {handler, library_text(""), value};
+      zx_value result = zxv_call(string_call, zxv_array_from(items, 3));
+      if (is_kind(result, T_NUMBER)) {
+        format_number(zxv_as_number(result), text);
+        return library_text(text);
+      }
+      if (!is_kind(result, T_STRING)) {
+        return fail("'__tostring' must return a string", "", "", "");
+      }
+      return zxv_as_bytes(result);
+    }
+  }
+  switch (type_of(value)) {
+  case T_VOID:
+  case T_NULL:
+    return library_text("nil");
+  case T_BOOLEAN:
+    return library_text(zxv_truth(value) ? "true" : "false");
+  case T_NUMBER:
+    format_number(zxv_as_number(value), text);
+    return library_text(text);
+  default: {
+    char kind[64];
+    unsigned at = library_write(text, 0, sizeof text, type_name(value, kind));
+    at = library_write(text, at, sizeof text, ": 0x");
+    uint64_t address = (uint64_t)zxv_value_id(value) << 4;
+    char digits[17];
+    int count = 0;
+    do {
+      digits[count++] = "0123456789abcdef"[address & 15u];
+      address >>= 4;
+    } while (address);
+    while (count && at < sizeof text - 1) {
+      text[at++] = digits[--count];
+    }
+    text[at] = 0;
+    return library_text(text);
+  }
+  }
+}
+
+/* format ---------------------------------------------------------------------*/
+
+typedef struct {
+  int left, plus, space, alternate, zero, width, precision;
+} Spec;
+
+/* Writes the sign, the prefix and the body with the spec's padding. Zero
+ * padding goes after the sign and prefix; a left flag pads on the right. */
+static void format_pad(Buffer *out, const Spec *spec, char sign, const char *prefix,
+                       const char *body, unsigned length, int zeros_allowed) {
+  unsigned prefix_length = (unsigned)strlen(prefix);
+  int padding = spec->width - (int)length - (int)prefix_length - (sign ? 1 : 0);
+  if (!spec->left && !(spec->zero && zeros_allowed)) {
+    buffer_fill(out, ' ', padding);
+  }
+  if (sign) {
+    buffer_add(out, &sign, 1);
+  }
+  buffer_add(out, prefix, prefix_length);
+  if (!spec->left && spec->zero && zeros_allowed) {
+    buffer_fill(out, '0', padding);
+  }
+  buffer_add(out, body, length);
+  if (spec->left) {
+    buffer_fill(out, ' ', padding);
+  }
+}
+
+static char format_sign(const Spec *spec, int negative) {
+  return negative ? '-' : spec->plus ? '+' : spec->space ? ' ' : 0;
+}
+
+/* %d and %i, and %o %u %x %X over the 64-bit pattern of the integer. */
+static void format_integer(Buffer *out, const Spec *spec, char conversion,
+                           long long value) {
+  int negative = (conversion == 'd' || conversion == 'i') && value < 0;
+  unsigned long long magnitude =
+      negative ? 0ULL - (unsigned long long)value : (unsigned long long)value;
+  unsigned base = conversion == 'o'                        ? 8
+                  : conversion == 'x' || conversion == 'X' ? 16
+                                                           : 10;
+  const char *alphabet = conversion == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
+  char reversed[32];
+  int count = 0;
+  for (unsigned long long rest = magnitude; rest; rest /= base) {
+    reversed[count++] = alphabet[rest % base];
+  }
+  int precision = spec->precision < 0 ? 1 : spec->precision;
+  char body[160];
+  int at = 0;
+  int digits = count > precision ? count : precision;
+  if (conversion == 'o' && spec->alternate && digits == count) {
+    digits++;
+  }
+  for (int i = digits; i > count; i--) {
+    body[at++] = '0';
+  }
+  while (count) {
+    body[at++] = reversed[--count];
+  }
+  const char *prefix = "";
+  if (spec->alternate && magnitude && conversion == 'x') {
+    prefix = "0x";
+  } else if (spec->alternate && magnitude && conversion == 'X') {
+    prefix = "0X";
+  }
+  char sign = conversion == 'd' || conversion == 'i' ? format_sign(spec, negative) : 0;
+  format_pad(out, spec, sign, prefix, body, (unsigned)at, spec->precision < 0);
+}
+
+/* Appends "e+XX": at least two exponent digits. */
+static int format_exponent(char *body, int at, char marker, int exponent) {
+  body[at++] = marker;
+  body[at++] = exponent < 0 ? '-' : '+';
+  int magnitude = exponent < 0 ? -exponent : exponent;
+  char reversed[8];
+  int count = 0;
+  do {
+    reversed[count++] = (char)('0' + magnitude % 10);
+    magnitude /= 10;
+  } while (magnitude);
+  if (count < 2) {
+    reversed[count++] = '0';
+  }
+  while (count) {
+    body[at++] = reversed[--count];
+  }
+  return at;
+}
+
+/* Digits of 0.d1d2...dn * 10^point in %e form with PRECISION fraction
+ * digits; COUNT may be zero for a zero value. */
+static int format_e_body(char *body, const char *digits, int count, int point,
+                         int precision, int alternate, char marker) {
+  int at = 0;
+  body[at++] = count ? digits[0] : '0';
+  if (precision || alternate) {
+    body[at++] = '.';
+  }
+  for (int i = 1; i <= precision; i++) {
+    body[at++] = i < count ? digits[i] : '0';
+  }
+  return format_exponent(body, at, marker, count ? point - 1 : 0);
+}
+
+/* The same digits in %f form with PRECISION fraction digits. */
+static int format_f_body(char *body, const char *digits, int count, int point,
+                         int precision, int alternate) {
+  int at = 0;
+  if (!count || point <= 0) {
+    body[at++] = '0';
+  } else {
+    for (int i = 0; i < point; i++) {
+      body[at++] = i < count ? digits[i] : '0';
+    }
+  }
+  if (precision || alternate) {
+    body[at++] = '.';
+  }
+  for (int i = 0; i < precision; i++) {
+    int k = point + i;
+    body[at++] = count && k >= 0 && k < count ? digits[k] : '0';
+  }
+  return at;
+}
+
+/* %a: the significand in hexadecimal with a binary exponent: a leading 1
+ * (0 for zero, and subnormals normalized as LuaJIT writes them), trailing
+ * zeros dropped unless a precision keeps them, ties rounding to even and a
+ * carry kept in the leading digit, as C prints 0x2p+0 for %.0a of 1.5. */
+static int format_a_body(char *body, double magnitude, int precision, int alternate,
+                         int upper) {
+  union {
+    double value;
+    uint64_t bits;
+  } number = {magnitude};
+
+  int biased = (int)((number.bits >> 52) & 0x7ff);
+  uint64_t fraction = number.bits & ((UINT64_C(1) << 52) - 1);
+  unsigned lead = biased || fraction ? 1 : 0;
+  int exponent = biased ? biased - 1023 : fraction ? -1022 : 0;
+  /* LuaJIT writes a subnormal normalized, as 0x1p-1074. */
+  if (!biased && fraction) {
+    while (!(fraction >> 52)) {
+      fraction <<= 1;
+      exponent--;
+    }
+    fraction &= (UINT64_C(1) << 52) - 1;
+  }
+  int digits = 13;
+  if (precision >= 0 && precision < 13) {
+    int drop = 4 * (13 - precision);
+    uint64_t kept = fraction >> drop;
+    uint64_t rest = fraction & ((UINT64_C(1) << drop) - 1);
+    uint64_t half = UINT64_C(1) << (drop - 1);
+    unsigned odd = precision ? (unsigned)(kept & 1) : lead & 1;
+    if (rest > half || (rest == half && odd)) {
+      kept++;
+    }
+    if (precision ? kept >> (4 * precision) : kept) {
+      lead++;
+      kept &= precision ? (UINT64_C(1) << (4 * precision)) - 1 : 0;
+    }
+    fraction = kept;
+    digits = precision;
+  }
+  const char *alphabet = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+  char hex[16];
+  for (int i = digits; i-- > 0;) {
+    hex[i] = alphabet[fraction & 15u];
+    fraction >>= 4;
+  }
+  if (precision < 0) {
+    while (digits && hex[digits - 1] == '0') {
+      digits--;
+    }
+  }
+  int at = 0;
+  body[at++] = alphabet[lead];
+  int fraction_digits = precision > digits ? precision : digits;
+  if (fraction_digits || alternate) {
+    body[at++] = '.';
+  }
+  for (int i = 0; i < fraction_digits; i++) {
+    body[at++] = i < digits ? hex[i] : '0';
+  }
+  body[at++] = upper ? 'P' : 'p';
+  body[at++] = exponent < 0 ? '-' : '+';
+  int value = exponent < 0 ? -exponent : exponent;
+  char reversed[8];
+  int count = 0;
+  do {
+    reversed[count++] = (char)('0' + value % 10);
+    value /= 10;
+  } while (value);
+  while (count) {
+    body[at++] = reversed[--count];
+  }
+  return at;
+}
+
+/* %e %E %f %g %G %a %A as C's printf writes them. */
+static void format_float(Buffer *out, const Spec *spec, char conversion,
+                         double number) {
+  union {
+    double value;
+    uint64_t bits;
+  } raw = {number};
+
+  int negative = (int)(raw.bits >> 63);
+  double magnitude = negative ? -number : number;
+  int upper = conversion == 'E' || conversion == 'G' || conversion == 'A';
+  char sign = format_sign(spec, negative);
+  if (number != number || (magnitude != 0.0 && magnitude * 2.0 == magnitude)) {
+    const char *word =
+        number != number ? (upper ? "NAN" : "nan") : (upper ? "INF" : "inf");
+    format_pad(out, spec, sign, "", word, 3, 0);
+    return;
+  }
+  char *body = malloc(ZIRAN_EXACT_DIGITS + 200);
+  char *digits = malloc(ZIRAN_EXACT_DIGITS);
+  if (!body || !digits) {
+    free(body);
+    free(digits);
+    fail("not enough memory", "", "", "");
+    return;
+  }
+  int point = 0, count = 0;
+  if (magnitude != 0.0) {
+    count = ziran_exact_digits(magnitude, digits, &point);
+  }
+  int precision = spec->precision < 0 ? 6 : spec->precision;
+  int length;
+  const char *prefix = "";
+  if (conversion == 'a' || conversion == 'A') {
+    prefix = upper ? "0X" : "0x";
+    length = format_a_body(body, magnitude, spec->precision, spec->alternate, upper);
+  } else if (conversion == 'e' || conversion == 'E') {
+    if (count) {
+      count = ziran_round_digits(digits, count, precision + 1, &point);
+    }
+    length = format_e_body(body, digits, count, point, precision, spec->alternate,
+                           upper ? 'E' : 'e');
+  } else if (conversion == 'f') {
+    if (count) {
+      count = ziran_round_digits(digits, count, point + precision, &point);
+    }
+    length = format_f_body(body, digits, count, point, precision, spec->alternate);
+  } else {
+    int significant = precision ? precision : 1;
+    if (count) {
+      count = ziran_round_digits(digits, count, significant, &point);
+    }
+    int exponent = count ? point - 1 : 0;
+    if (exponent < -4 || exponent >= significant) {
+      length = format_e_body(body, digits, count, point, significant - 1,
+                             spec->alternate, upper ? 'E' : 'e');
+    } else {
+      length = format_f_body(body, digits, count, point, significant - 1 - exponent,
+                             spec->alternate);
+    }
+    if (!spec->alternate) {
+      /* Drop trailing fraction zeros and a bare point, before any exponent. */
+      int mark = 0;
+      while (mark < length && body[mark] != 'e' && body[mark] != 'E') {
+        mark++;
+      }
+      int dot = 0;
+      while (dot < mark && body[dot] != '.') {
+        dot++;
+      }
+      if (dot < mark) {
+        int cut = mark;
+        while (cut > dot + 1 && body[cut - 1] == '0') {
+          cut--;
+        }
+        if (cut == dot + 1) {
+          cut = dot;
+        }
+        memmove(body + cut, body + mark, (unsigned)(length - mark));
+        length -= mark - cut;
+      }
+    }
+  }
+  format_pad(out, spec, sign, prefix, body, (unsigned)length, 1);
+  free(body);
+  free(digits);
+}
+
+/* %q: a double-quoted string Lua reads back: quotes, backslashes and
+ * newlines escaped, carriage returns as \r and NULs as \000. */
+static void format_quoted(Buffer *out, const char *data, unsigned length) {
+  buffer_add(out, "\"", 1);
+  for (unsigned i = 0; i < length; i++) {
+    char c = data[i];
+    if (c == '"' || c == '\\' || c == '\n') {
+      buffer_add(out, "\\", 1);
+      buffer_add(out, &c, 1);
+    } else if (c == '\r') {
+      buffer_add(out, "\\r", 2);
+    } else if (c == 0) {
+      buffer_add(out, "\\000", 4);
+    } else {
+      buffer_add(out, &c, 1);
+    }
+  }
+  buffer_add(out, "\"", 1);
+}
+
+static zx_value string_format(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  unsigned length;
+  char *format = string_copy(string_argument(arguments, list, 0, "format"), &length);
+  Buffer out = {0};
+  unsigned argument = 1;
+  for (unsigned i = 0; i < length; i++) {
+    if (format[i] != '%') {
+      unsigned run = i;
+      while (run < length && format[run] != '%') {
+        run++;
+      }
+      buffer_add(&out, format + i, run - i);
+      i = run - 1;
+      continue;
+    }
+    if (i + 1 < length && format[i + 1] == '%') {
+      buffer_add(&out, "%", 1);
+      i++;
+      continue;
+    }
+    /* As in Lua 5.1, every conversion first needs its argument. */
+    if (argument >= list.total) {
+      free(format);
+      free(out.data);
+      return library_argument_error(argument, "format", "no value");
+    }
+    if (++i >= length) {
+      free(format);
+      free(out.data);
+      return fail("invalid option '%' to 'format'", "", "", "");
+    }
+    Spec spec = {0, 0, 0, 0, 0, 0, -1};
+    for (int flags = 0; i < length && flags < 5 && strchr("-+ #0", format[i]);
+         flags++) {
+      char flag = format[i++];
+      spec.left |= flag == '-';
+      spec.plus |= flag == '+';
+      spec.space |= flag == ' ';
+      spec.alternate |= flag == '#';
+      spec.zero |= flag == '0';
+    }
+    for (int digits = 0; i < length && isdigit((unsigned char)format[i]) && digits < 2;
+         digits++) {
+      spec.width = spec.width * 10 + (format[i++] - '0');
+    }
+    if (i < length && format[i] == '.') {
+      i++;
+      spec.precision = 0;
+      for (int digits = 0;
+           i < length && isdigit((unsigned char)format[i]) && digits < 2; digits++) {
+        spec.precision = spec.precision * 10 + (format[i++] - '0');
+      }
+    }
+    if (i >= length || isdigit((unsigned char)format[i])) {
+      free(format);
+      free(out.data);
+      return fail("invalid format (width or precision too long)", "", "", "");
+    }
+    char conversion = format[i];
+    switch (conversion) {
+    case 'c': {
+      char c = (char)string_integer(arguments, list, argument++, "format");
+      format_pad(&out, &spec, 0, "", &c, 1, 0);
+      break;
+    }
+    case 'd':
+    case 'i':
+    case 'o':
+    case 'u':
+    case 'x':
+    case 'X':
+      format_integer(&out, &spec, conversion,
+                     string_integer(arguments, list, argument++, "format"));
+      break;
+    case 'e':
+    case 'E':
+    case 'f':
+    case 'g':
+    case 'G':
+    case 'a':
+    case 'A':
+      format_float(&out, &spec, conversion,
+                   library_check_number(arguments, list, argument++, "format"));
+      break;
+    case 'q': {
+      unsigned value_length;
+      char *value = string_copy(string_argument(arguments, list, argument++, "format"),
+                                &value_length);
+      format_quoted(&out, value, value_length);
+      free(value);
+      break;
+    }
+    case 's': {
+      zx_value text = string_text(library_argument(arguments, list, argument++));
+      unsigned value_length;
+      char *value = string_copy(text, &value_length);
+      if (spec.width == 0 && spec.precision < 0 && !spec.left && !spec.plus &&
+          !spec.space && !spec.alternate && !spec.zero) {
+        buffer_add(&out, value, value_length);
+      } else {
+        /* With a width or precision, C stops the string at its first NUL. */
+        unsigned shown = (unsigned)strlen(value);
+        if (spec.precision >= 0 && shown > (unsigned)spec.precision) {
+          shown = (unsigned)spec.precision;
+        }
+        format_pad(&out, &spec, 0, "", value, shown, 0);
+      }
+      free(value);
+      break;
+    }
+    default: {
+      char option[2] = {conversion, 0};
+      free(format);
+      free(out.data);
+      return fail("invalid option '%", option, "' to 'format'", "");
+    }
+    }
+  }
+  free(format);
+  return buffer_string(&out);
+}
+
+/* Patterns -------------------------------------------------------------------*/
+
+/* Raises the error a pattern status names, after releasing OWNED. */
+static void pattern_check(ZxTextPattern *m, char *owned) {
+  const char *message = NULL;
+  switch (m->error) {
+  case ZXP_OK:
+    return;
+  case ZXP_BAD_CAPTURE:
+    message = "invalid capture index";
+    break;
+  case ZXP_UNBALANCED_CAPTURE:
+    message = "invalid pattern capture";
+    break;
+  case ZXP_TRAILING_ESCAPE:
+    message = "malformed pattern (ends with '%')";
+    break;
+  case ZXP_UNCLOSED_SET:
+    message = "malformed pattern (missing ']')";
+    break;
+  case ZXP_BALANCE_ARGS:
+    message = "unbalanced pattern";
+    break;
+  case ZXP_CAPTURE_LIMIT:
+    message = "too many captures";
+    break;
+  case ZXP_DEPTH_LIMIT:
+    message = "pattern too complex";
+    break;
+  case ZXP_FRONTIER_SET:
+    message = "missing '[' after '%f' in pattern";
+    break;
+  }
+  free(owned);
+  fail(message ? message : "invalid pattern status", "", "", "");
+}
+
+static const char *pattern_match(ZxTextPattern *m, const char *s, const char *p,
+                                 char *owned) {
+  m->level = 0;
+  m->depth = 0;
+  const char *end = zx_text_pattern_at(m, s, p);
+  pattern_check(m, owned);
+  return end;
+}
+
+/* Capture I of a match from S to E: the whole match when the pattern has no
+ * captures, a position as a number, otherwise the captured bytes. */
+static zx_value pattern_capture(ZxTextPattern *m, int i, const char *s, const char *e,
+                                char *owned) {
+  if (i >= m->level) {
+    if (i == 0) {
+      return zxv_bytes_from(s, (unsigned)(e - s));
+    }
+    free(owned);
+    return fail("invalid capture index", "", "", "");
+  }
+  ptrdiff_t length = m->capture[i].length;
+  if (length == ZXP_CAPTURE_UNFINISHED) {
+    free(owned);
+    return fail("unfinished capture", "", "", "");
+  }
+  if (length == ZXP_CAPTURE_POSITION) {
+    return zxv_number((double)(m->capture[i].start - m->source_start + 1));
+  }
+  return zxv_bytes_from(m->capture[i].start, (unsigned)length);
+}
+
+/* Writes the captures into OUT and returns their count; with no captures
+ * the whole match counts as one when WHOLE is set. */
+static unsigned pattern_captures(ZxTextPattern *m, const char *s, const char *e,
+                                 zx_value *out, int whole, char *owned) {
+  unsigned count = m->level == 0 && whole ? 1u : (unsigned)m->level;
+  for (unsigned i = 0; i < count; i++) {
+    out[i] = pattern_capture(m, (int)i, s, e, owned);
+  }
+  return count;
+}
+
+static int pattern_special(const char *p, unsigned length) {
+  for (unsigned i = 0; i < length; i++) {
+    if (strchr("^$*+?.([%-", p[i]) && p[i]) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static zx_value find_or_match(zx_value arguments, int find, const char *function) {
+  List list = list_of(arguments);
+  zx_value subject = string_argument(arguments, list, 0, function);
+  zx_value pattern_value = string_argument(arguments, list, 1, function);
+  long long init = string_optional(arguments, list, 2, 1, function);
+  int plain = find && zxv_truth(library_argument(arguments, list, 3));
+  unsigned pattern_length;
+  char *p = string_copy(pattern_value, &pattern_length);
+  unsigned length;
+  const char *s = string_view(subject, &length);
+  /* The start clips to the string, so an empty match can still follow it. */
+  if (init < 0) {
+    init = (long long)length + init + 1;
+  }
+  if (init < 1) {
+    init = 1;
+  }
+  if (init > (long long)length + 1) {
+    init = (long long)length + 1;
+  }
+  unsigned start = (unsigned)init - 1;
+  if (find && (plain || !pattern_special(p, pattern_length))) {
+    zx_value result = undefined();
+    for (unsigned i = start; i + pattern_length <= length; i++) {
+      if (!memcmp(s + i, p, pattern_length)) {
+        zx_value positions[2] = {zxv_number((double)i + 1),
+                                 zxv_number((double)(i + pattern_length))};
+        result = library_values(positions, 2);
+        break;
+      }
+    }
+    free(p);
+    return result;
+  }
+  ZxTextPattern m;
+  m.source_start = s;
+  m.source_end = s + length;
+  m.pattern_end = p + pattern_length;
+  const char *pattern = p;
+  int anchor = *pattern == '^' && pattern_length;
+  if (anchor) {
+    pattern++;
+  }
+  const char *cursor = s + start;
+  zx_value result = undefined();
+  do {
+    const char *end = pattern_match(&m, cursor, pattern, p);
+    if (end) {
+      zx_value values[ZXP_MAX_CAPTURES + 2];
+      unsigned count = 0;
+      if (find) {
+        values[count++] = zxv_number((double)(cursor - s) + 1);
+        values[count++] = zxv_number((double)(end - s));
+        count += pattern_captures(&m, cursor, end, values + count, 0, p);
+      } else {
+        count = pattern_captures(&m, cursor, end, values, 1, p);
+      }
+      result = library_values(values, count);
+      break;
+    }
+  } while (cursor++ < m.source_end && !anchor);
+  free(p);
+  return result;
+}
+
+static zx_value string_find(zx_value context, zx_value arguments) {
+  (void)context;
+  return find_or_match(arguments, 1, "find");
+}
+
+static zx_value string_match(zx_value context, zx_value arguments) {
+  (void)context;
+  return find_or_match(arguments, 0, "match");
+}
+
+/* The gmatch iterator: its state table holds the subject, the pattern and
+ * the next start offset at keys 1, 2 and 3. */
+static zx_value gmatch_step(zx_value state, zx_value arguments) {
+  (void)arguments;
+  zx_value subject = zxv_table_get(state, zxv_number(1));
+  zx_value pattern_value = zxv_table_get(state, zxv_number(2));
+  unsigned position = (unsigned)zxv_as_number(zxv_table_get(state, zxv_number(3)));
+  unsigned pattern_length;
+  char *p = string_copy(pattern_value, &pattern_length);
+  unsigned length;
+  const char *s = string_view(subject, &length);
+  ZxTextPattern m;
+  m.source_start = s;
+  m.source_end = s + length;
+  m.pattern_end = p + pattern_length;
+  zx_value result = undefined();
+  for (const char *cursor = s + position; cursor <= m.source_end; cursor++) {
+    const char *end = pattern_match(&m, cursor, p, p);
+    if (end) {
+      unsigned next = (unsigned)(end - s);
+      if (end == cursor) {
+        next++;
+      }
+      zxv_table_set(state, zxv_number(3), zxv_number((double)next));
+      zx_value values[ZXP_MAX_CAPTURES];
+      unsigned count = pattern_captures(&m, cursor, end, values, 1, p);
+      result = library_values(values, count);
+      break;
+    }
+  }
+  if (is_nothing(result)) {
+    zxv_table_set(state, zxv_number(3), zxv_number((double)length + 1));
+  }
+  free(p);
+  return result;
+}
+
+static zx_value string_gmatch(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value subject = string_argument(arguments, list, 0, "gmatch");
+  zx_value pattern = string_argument(arguments, list, 1, "gmatch");
+  zx_value state = zxv_table_new(zxv_number(3), zxv_number(0));
+  zxv_table_set(state, zxv_number(1), subject);
+  zxv_table_set(state, zxv_number(2), pattern);
+  zxv_table_set(state, zxv_number(3), zxv_number(0));
+  return zxv_bind(gmatch_step, state);
+}
+
+static zx_value string_index;
+
+/* Appends what replaces one match: the original text for nil or false,
+ * else a string or number value. */
+static void gsub_value(Buffer *out, zx_value value, const char *s, const char *e) {
+  if (!zxv_truth(value) || is_kind(value, T_NULL)) {
+    buffer_add(out, s, (unsigned)(e - s));
+    return;
+  }
+  if (!is_kind(value, T_STRING) && !is_kind(value, T_NUMBER)) {
+    char kind[64];
+    free(out->data);
+    out->data = NULL;
+    fail("invalid replacement value (a ", type_name(value, kind), ")", "");
+    return;
+  }
+  zx_value text = string_text(value);
+  unsigned length;
+  char *data = string_copy(text, &length);
+  buffer_add(out, data, length);
+  free(data);
+}
+
+static zx_value string_gsub(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value subject = string_argument(arguments, list, 0, "gsub");
+  zx_value pattern_value = string_argument(arguments, list, 1, "gsub");
+  zx_value replacement = library_argument(arguments, list, 2);
+  int replace_text = is_kind(replacement, T_STRING) || is_kind(replacement, T_NUMBER);
+  if (!replace_text && !is_kind(replacement, T_TABLE) &&
+      !is_kind(replacement, T_FUNCTION)) {
+    return library_argument_error(2, "gsub", "string/function/table expected");
+  }
+  zx_value replacement_text =
+      replace_text ? string_argument(arguments, list, 2, "gsub") : undefined();
+  /* The subject, pattern and replacement are copies, since a replacement
+     function may search other strings while these are in use. */
+  unsigned length, pattern_length, text_length = 0;
+  char *s = string_copy(subject, &length);
+  long long limit = string_optional(arguments, list, 3, (long long)length + 1, "gsub");
+  char *p = string_copy(pattern_value, &pattern_length);
+  char *text = replace_text ? string_copy(replacement_text, &text_length) : NULL;
+  const char *pattern = p;
+  int anchor = *pattern == '^' && pattern_length;
+  if (anchor) {
+    pattern++;
+  }
+  ZxTextPattern m;
+  m.source_start = s;
+  m.source_end = s + length;
+  m.pattern_end = p + pattern_length;
+  Buffer out = {0};
+  const char *cursor = s;
+  long long count = 0;
+  while (count < limit) {
+    const char *end = pattern_match(&m, cursor, pattern, NULL);
+    if (end) {
+      count++;
+      if (text) {
+        for (unsigned i = 0; i < text_length; i++) {
+          if (text[i] != '%') {
+            buffer_add(&out, text + i, 1);
+            continue;
+          }
+          /* A trailing % reads the terminating NUL, as in Lua 5.1. */
+          if (++i >= text_length) {
+            buffer_add(&out, "", 1);
+            continue;
+          }
+          if (!isdigit((unsigned char)text[i])) {
+            buffer_add(&out, text + i, 1);
+          } else if (text[i] == '0') {
+            buffer_add(&out, cursor, (unsigned)(end - cursor));
+          } else {
+            zx_value capture = pattern_capture(&m, text[i] - '1', cursor, end, NULL);
+            gsub_value(&out, capture, cursor, end);
+          }
+        }
+      } else if (is_kind(replacement, T_TABLE)) {
+        zx_value key = pattern_capture(&m, 0, cursor, end, NULL);
+        zx_value value = zxv_call3(string_index, replacement, key, library_text(""));
+        gsub_value(&out, value, cursor, end);
+      } else {
+        zx_value values[ZXP_MAX_CAPTURES + 2];
+        values[0] = replacement;
+        values[1] = library_text("");
+        unsigned total = pattern_captures(&m, cursor, end, values + 2, 1, NULL);
+        zx_value value = zxv_call(string_call, zxv_array_from(values, total + 2));
+        gsub_value(&out, value, cursor, end);
+      }
+    }
+    if (end && end > cursor) {
+      cursor = end;
+    } else if (cursor < m.source_end) {
+      buffer_add(&out, cursor, 1);
+      cursor++;
+    } else {
+      break;
+    }
+    if (anchor) {
+      break;
+    }
+  }
+  buffer_add(&out, cursor, (unsigned)(m.source_end - cursor));
+  free(s);
+  free(p);
+  free(text);
+  zx_value results[2] = {buffer_string(&out), zxv_number((double)count)};
+  return library_values(results, 2);
+}
+
+/* The family ----------------------------------------------------------------*/
+
+static const LuaLibraryEntry string_functions[] = {
+    {"byte", string_byte},     {"char", string_char},       {"find", string_find},
+    {"format", string_format}, {"gmatch", string_gmatch},   {"gsub", string_gsub},
+    {"len", string_len},       {"lower", string_lower},     {"match", string_match},
+    {"rep", string_rep},       {"reverse", string_reverse}, {"sub", string_sub},
+    {"upper", string_upper},
+};
+
+static int string_bound;
+
+/* Binds the string table and gives every string the metatable whose
+ * __index is that table, as the standard library open does. A dump entry
+ * the host registered before the chunk opened stays in the table. */
+static zx_value string_open(zx_value context, zx_value arguments) {
+  (void)context;
+  zx_value environment = library_opening(arguments, string_bound);
+  if (is_nothing(environment)) {
+    return undefined();
+  }
+  string_call = zx_import("./lua.c", "call");
+  string_index = zx_import("./lua.c", "index");
+  zx_value table = library_table(string_functions,
+                                 sizeof string_functions / sizeof string_functions[0]);
+  zx_value previous = zxv_table_get(environment, key_of(zxv_string("string")));
+  if (is_kind(previous, T_TABLE)) {
+    zx_value dump = zxv_table_get(previous, key_of(zxv_string("dump")));
+    if (!is_nothing(dump)) {
+      zxv_table_set(table, key_of(zxv_string("dump")), dump);
+    }
+  }
+  library_register(environment, "string", table);
+  zx_value metatable = zxv_table_new(zxv_number(0.0), zxv_number(1.0));
+  zxv_table_set(metatable, key_of(zxv_string("__index")), table);
+  zxv_value_set_meta(library_text(""), metatable);
+  string_bound = 1;
+  return table;
+}
+
+static void zx_module_init(void) {
+  zxv_export("open", zxv_bind(string_open, undefined()));
+}
