@@ -102,7 +102,8 @@ static int sequence_of(zx_value value, double *length) {
  * the call site gives it and whether it was a method call. A library
  * function that raises an argument error reads it when it is that callee,
  * so the message names and numbers the argument as luaL_argerror does for
- * the call site. A tail call clears it: its calling frame is gone. */
+ * the call site. Tail calls record it too: Lua 5.1 keeps the calling frame
+ * for a C function, so `return math.floor("x")` names 'floor'. */
 static zx_value site_callee;
 static zx_value site_name;
 static int site_method;
@@ -262,11 +263,7 @@ static zx_value call_indirect(zx_value arguments, int keep, int tail) {
     items[i] = list_item(arguments, list.fixed, i + 2);
   }
   zx_value result;
-  if (tail) {
-    site_callee = undefined();
-  } else {
-    SITE(fn, list.total > 1 ? list_item(arguments, list.fixed, 1) : undefined(), 0);
-  }
+  SITE(fn, list.total > 1 ? list_item(arguments, list.fixed, 1) : undefined(), 0);
   if (tail && is_kind(fn, T_FUNCTION) && !zxv_is_closure(fn)) {
     /* Lua keeps the caller's frame when the callee is a C function. */
     result = call(fn, items, count, 0);
@@ -314,11 +311,7 @@ static zx_value call_entry(zx_value mode, zx_value arguments) {
       (count && zxv_is_closure(fn) && zxv_parameter_type(fn, zxv_number(0)) >= 0.0)) {
     return call_indirect(arguments, keep, tail);
   }
-  if (tail) {
-    site_callee = undefined();
-  } else {
-    SITE(fn, zxv_get(arguments, zxv_number(1)), 0);
-  }
+  SITE(fn, zxv_get(arguments, zxv_number(1)), 0);
   zx_value result;
   if (count == 0) {
     result = zxv_call0(fn);
@@ -367,7 +360,7 @@ static zx_value tail_body(zx_value arguments) {
   }
   zx_value span = zxv_array_from(items, count);
   free(items);
-  site_callee = undefined();
+  SITE(fn, list.total > 1 ? list_item(arguments, list.fixed, 1) : undefined(), 0);
   return zxv_tail_request(fn, span);
 }
 
@@ -441,11 +434,7 @@ static zx_value method_call(int policy, zx_value fn, zx_value name, zx_value *it
                             unsigned count) {
   int keep = policy != CALL_FIRST;
   int tail = policy == CALL_TAIL;
-  if (tail) {
-    site_callee = undefined();
-  } else {
-    SITE(fn, name, 1);
-  }
+  SITE(fn, name, 1);
   zx_value result;
   if (tail && is_kind(fn, T_FUNCTION) && !zxv_is_closure(fn)) {
     result = call(fn, items, count, 1);
@@ -1128,11 +1117,13 @@ static unsigned math_write(char *out, unsigned at, unsigned capacity,
 
 /* The math functions this module bound, keyed by function, with their
  * names. An argument error names and numbers its argument by the latest
- * call site only when that site called this function. */
+ * call site when that site called this function. Like Lua, it names the
+ * function '?' when the site gives it no name or did not call it, as for a
+ * call from a library function such as pcall. */
 static zx_value math_names;
 
 static zx_value math_error(unsigned index, const char *name, const char *message) {
-  zx_value label = undefined();
+  zx_value label = zxv_string("?");
   int method = 0;
   if (is_kind(math_names, T_TABLE) && is_kind(site_callee, T_FUNCTION)) {
     zx_value own = zxv_table_get(math_names, site_callee);
@@ -1140,7 +1131,8 @@ static zx_value math_error(unsigned index, const char *name, const char *message
     if (is_kind(own, T_STRING)) {
       copy_chars(own, text, sizeof text);
       if (!strcmp(text, name)) {
-        label = site_label();
+        zx_value named = site_label();
+        label = is_kind(named, T_STRING) ? named : label;
         method = site_method;
       }
     }

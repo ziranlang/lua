@@ -138,7 +138,7 @@ static zx_value base_open(zx_value context, zx_value arguments) {
     return undefined();
   }
   zxv_table_set(environment, key_of(zxv_string("tonumber")),
-                zxv_bind(base_tonumber, undefined()));
+                library_function("tonumber", base_tonumber));
   base_bound = 1;
   return environment;
 }

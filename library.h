@@ -35,15 +35,16 @@ static unsigned library_write(char *out, unsigned at, unsigned capacity,
 
 /* The library functions this module bound, keyed by function, with their
  * names. An argument error names and numbers its argument by the latest
- * call site (the ziran/lua site entry) only when that site called one of
- * them under the same name. */
+ * call site (the ziran/lua site entry) when that site called one of them
+ * under the same name, and names the function '?' when the site gives it no
+ * name or did not call it, as Lua does. */
 static zx_value library_names;
 
 /* "bad argument #2 to 'name' (message)", the shape of every library
  * argument error, worded for the call site as luaL_argerror does. */
 static zx_value library_argument_error(unsigned index, const char *function,
                                        const char *message) {
-  zx_value label = undefined();
+  zx_value label = zxv_string("?");
   int method = 0;
   if (is_kind(library_names, T_TABLE)) {
     zx_value site = zxv_call1(zx_import("./lua.c", "site"), undefined());
@@ -54,7 +55,8 @@ static zx_value library_argument_error(unsigned index, const char *function,
     if (is_kind(own, T_STRING)) {
       copy_chars(own, text, sizeof text);
       if (!strcmp(text, function)) {
-        label = zxv_get(site, zxv_number(1.0));
+        zx_value named = zxv_get(site, zxv_number(1.0));
+        label = is_kind(named, T_STRING) ? named : label;
         method = zxv_as_number(zxv_get(site, zxv_number(2.0))) != 0.0;
       }
     }
@@ -124,15 +126,23 @@ static zx_value library_bytes(const char *data, size_t length) {
 
 /* A library table: byte keys like every Lua library table and functions
  * bound to this module. */
+/* FUNCTION bound to this module and registered under NAME for its argument
+ * errors. */
+static zx_value library_function(const char *name,
+                                 zx_value (*function)(zx_value context, zx_value arguments)) {
+  if (!is_kind(library_names, T_TABLE)) {
+    library_names = zxv_table_new(zxv_number(0.0), zxv_number(16.0));
+  }
+  zx_value bound = zxv_bind(function, undefined());
+  zxv_table_set(library_names, bound, zxv_string(name));
+  return bound;
+}
+
 static zx_value library_table(const LuaLibraryEntry *entries, unsigned count) {
   zx_value table = zxv_table_new(zxv_number(0.0), zxv_number((double)count));
-  if (!is_kind(library_names, T_TABLE)) {
-    library_names = zxv_table_new(zxv_number(0.0), zxv_number((double)count));
-  }
   for (unsigned i = 0; i < count; i++) {
-    zx_value function = zxv_bind(entries[i].function, undefined());
-    zxv_table_set(table, key_of(zxv_string(entries[i].name)), function);
-    zxv_table_set(library_names, function, zxv_string(entries[i].name));
+    zxv_table_set(table, key_of(zxv_string(entries[i].name)),
+                  library_function(entries[i].name, entries[i].function));
   }
   return table;
 }
