@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Update existing array slots directly on tables without metatables. Skip
+  redundant hash probes and reuse field lookup data within each read.
+
 - Adapt foreign table access and callable exports inside the Lua module,
   selecting one result, resolving tail requests and decoding byte text.
 

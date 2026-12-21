@@ -138,7 +138,10 @@ static void lua_table_set(zx_value table, zx_value key, zx_value value) {
   if (index >= 1.0 && index <= 1000000.0 && floor(index) == index &&
       (index <= size || (index == size + 1.0 && !lua_absent(value)))) {
     lua_store(dense, (unsigned)index - 1, value);
-    /* A key may have been sparse before the dense span reached it. */
+    /* Only a newly appended index can still have a sparse entry. */
+    if (index <= size) {
+      return;
+    }
     zx_value keys = lua_slot(table, 2);
     unsigned slot = lua_hash_slot(keys, key);
     if (slot < (unsigned)zxv_length(keys) && !lua_absent(lua_slot(keys, slot))) {

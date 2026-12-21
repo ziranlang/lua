@@ -73,7 +73,7 @@ static void describe(zx_value name, zx_value value, char *out) {
 }
 
 static zx_value test_entry(zx_value value) {
-  int type = type_of(value);
+  int type = (int)zxv_value_type(value);
   return zxv_boolean(!(type == T_VOID || type == T_NULL ||
                        (type == T_BOOLEAN && zxv_as_number(value) == 0.0)));
 }
@@ -619,36 +619,36 @@ static zx_value field_lookup(zx_value table, zx_value text, unsigned at, zx_valu
 static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
   for (int loop = 0; loop < 100; loop++) {
     zx_value handler;
-    int type = type_of(object);
-    if (type == T_TABLE) {
+    if (lua_is_table(object)) {
       zx_value value;
-      double length =
-          is_kind(key, T_STRING) && !zxv_is_bytes(key) ? zxv_length(key) : 0.0;
+      int kind = (int)zxv_value_type(key);
+      double length = kind == T_STRING && !zxv_is_bytes(key) ? zxv_length(key) : 0.0;
       if (length > 0.0 && length <= SHORT_FIELD) {
         /* Two recent offsets per length avoid decoding characters for
          * repeated names. Hash collisions can replace either entry, so
          * always compare its current text before using the bytes. */
+        zx_value hints = field_hints;
         unsigned recent = FIELD_RECENT + 2 * ((unsigned)length - 1);
-        unsigned at = (unsigned)zxv_as_number(lua_slot(field_hints, recent));
-        int hit = zxv_same(lua_slot(field_hints, at), key);
+        unsigned at = (unsigned)zxv_as_number(lua_slot(hints, recent));
+        int hit = zxv_same(lua_slot(hints, at), key);
         if (!hit) {
           unsigned previous = at;
-          at = (unsigned)zxv_as_number(lua_slot(field_hints, recent + 1));
-          hit = zxv_same(lua_slot(field_hints, at), key);
+          at = (unsigned)zxv_as_number(lua_slot(hints, recent + 1));
+          hit = zxv_same(lua_slot(hints, at), key);
           if (!hit) {
             unsigned first = (unsigned)zxv_char_code(key, 0.0);
             unsigned last = (unsigned)zxv_char_code(key, length - 1.0);
             at =
                 3 * (((unsigned)length * 31u + first * 17u + last) & (FIELD_HINTS - 1));
-            lua_store(field_hints, recent + 1, zxv_number((double)previous));
-            lua_store(field_hints, recent, zxv_number((double)at));
-            hit = zxv_same(lua_slot(field_hints, at), key);
+            lua_store(hints, recent + 1, zxv_number((double)previous));
+            lua_store(hints, recent, zxv_number((double)at));
+            hit = zxv_same(lua_slot(hints, at), key);
           }
         }
         zx_value bytes = undefined();
         if (hit) {
-          bytes = lua_slot(field_hints, at + 1);
-          unsigned slot = (unsigned)zxv_as_number(lua_slot(field_hints, at + 2));
+          bytes = lua_slot(hints, at + 1);
+          unsigned slot = (unsigned)zxv_as_number(lua_slot(hints, at + 2));
           zx_value keys = lua_slot(object, 2);
           if (slot < (unsigned)zxv_length(keys) &&
               zxv_same(lua_slot(keys, slot), bytes)) {
@@ -659,19 +659,19 @@ static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
         } else {
           value = field_lookup(object, key, at, bytes);
         }
-      } else if (is_kind(key, T_NUMBER)) {
+      } else if (kind == T_NUMBER) {
         /* The receiver is already a table. A hole still needs __index. */
         double index = zxv_as_number(key);
         zx_value dense = lua_slot(object, 1);
         value = lua_dense_contains(dense, index) ? lua_slot(dense, (unsigned)index - 1)
                                                  : zxv_table_get(object, key);
       } else {
-        value = zxv_table_get(object, key_of(key));
+        value = zxv_table_get(object, kind == T_STRING ? zxv_as_bytes(key) : key);
       }
       if (!is_nothing(value)) {
         return value;
       }
-      zx_value metatable = zxv_table_meta(object);
+      zx_value metatable = lua_slot(object, 4);
       if (!is_kind(metatable, T_TABLE)) {
         return value;
       }
@@ -680,6 +680,7 @@ static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
         return value;
       }
     } else {
+      int type = (int)zxv_value_type(object);
       /* Only the original function exposes portable constructor fields. */
       if (!loop && type == T_FUNCTION && is_kind(key, T_STRING)) {
         zx_value field = zxv_function_field(object, key);
@@ -732,8 +733,17 @@ static zx_value set_index_entry(zx_value object, zx_value key, zx_value value) {
     double length = 0.0;
     int type = type_of(object);
     if (type == T_TABLE) {
+      zx_value metatable = lua_slot(object, 4);
+      if (is_nothing(metatable) && is_kind(key, T_NUMBER)) {
+        double index = zxv_as_number(key);
+        zx_value dense = lua_slot(object, 1);
+        if (lua_dense_contains(dense, index)) {
+          lua_store(dense, (unsigned)index - 1,
+                    lua_absent(value) ? undefined() : value);
+          return undefined();
+        }
+      }
       key = key_of(key);
-      zx_value metatable = zxv_table_meta(object);
       if (!is_kind(metatable, T_TABLE) || !is_nothing(zxv_table_get(object, key))) {
         zxv_table_set(object, key, value);
         return undefined();
