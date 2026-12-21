@@ -28,14 +28,18 @@ enum {
 
 #include "storage.h"
 
-/* The helpers cross a full image-function protocol per call (argument
- * packing, polling, boxing), which dominates compiled self-time: the game
- * passes through them ~76M times per run. Each expands to one value
- * intrinsic per expansion; every call site passes side-effect-free values. */
-#define type_of(value) lua_value_type(value)
+/* Only arrays can carry the Lua table brand. Keep scalar checks on the
+ * value intrinsic, without a pair of image calls for every argument.
+ * Pass side-effect-free values and constant type tags to these macros. */
+#define type_of(value)                                                                 \
+  ((int)zxv_value_type(value) == T_ARRAY && lua_is_table(value)                        \
+       ? T_TABLE                                                                       \
+       : (int)zxv_value_type(value))
 #define undefined() zxv_undefined()
 #define is_nothing(value) (zxv_value_type(value) == T_VOID)
-#define is_kind(value, type) (lua_value_type(value) == (type))
+#define is_kind(value, type)                                                           \
+  (((type) == T_TABLE || (type) == T_ARRAY) ? type_of(value) == (type)                 \
+                                            : (int)zxv_value_type(value) == (type))
 
 /* Throws a message assembled from up to four parts, skipping empty ones. */
 static zx_value fail(const char *head, const char *body, const char *mid,
