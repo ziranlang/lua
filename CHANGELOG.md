@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reuse short field names and hashes across Lua table reads and writes.
+  Fill positional constructor slots directly and keep diagnostic buffers
+  out of successful assignments.
+
 - Share one names table per state across the library families, so an
   argument error and a stack level recognize a library function whichever
   family bound it.

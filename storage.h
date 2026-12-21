@@ -66,9 +66,9 @@ static zx_value lua_table_new(zx_value array_hint, zx_value record_hint) {
   return zxv_array_from(fields, 5);
 }
 
-static unsigned lua_hash_slot(zx_value keys, zx_value key) {
+static unsigned lua_hash_slot(zx_value keys, zx_value key, unsigned hash) {
   unsigned capacity = (unsigned)zxv_length(keys);
-  unsigned slot = lua_key_hash(key) & (capacity - 1);
+  unsigned slot = hash & (capacity - 1);
   for (unsigned count = 0; count < capacity; count++) {
     zx_value found = lua_slot(keys, slot);
     if (lua_absent(found) || zxv_same(found, key)) {
@@ -95,7 +95,7 @@ static zx_value lua_table_get(zx_value table, zx_value key) {
     }
   }
   zx_value keys = lua_slot(table, 2);
-  unsigned slot = lua_hash_slot(keys, key);
+  unsigned slot = lua_hash_slot(keys, key, lua_key_hash(key));
   return slot < (unsigned)zxv_length(keys) ? lua_slot(lua_slot(table, 3), slot)
                                            : zxv_undefined();
 }
@@ -109,7 +109,7 @@ static void lua_hash_grow(zx_value table) {
   for (unsigned i = 0; i < capacity; i++) {
     zx_value key = lua_slot(old_keys, i);
     if (!lua_absent(key)) {
-      unsigned slot = lua_hash_slot(keys, key);
+      unsigned slot = lua_hash_slot(keys, key, lua_key_hash(key));
       lua_store(keys, slot, key);
       lua_store(values, slot, lua_slot(old_values, i));
     }
@@ -143,15 +143,16 @@ static void lua_table_set(zx_value table, zx_value key, zx_value value) {
       return;
     }
     zx_value keys = lua_slot(table, 2);
-    unsigned slot = lua_hash_slot(keys, key);
+    unsigned slot = lua_hash_slot(keys, key, lua_key_hash(key));
     if (slot < (unsigned)zxv_length(keys) && !lua_absent(lua_slot(keys, slot))) {
       lua_store(lua_slot(table, 3), slot, zxv_undefined());
     }
     return;
   }
+  unsigned hash = lua_key_hash(key);
   for (;;) {
     zx_value keys = lua_slot(table, 2);
-    unsigned slot = lua_hash_slot(keys, key);
+    unsigned slot = lua_hash_slot(keys, key, hash);
     if (slot < (unsigned)zxv_length(keys)) {
       if (!lua_absent(value) || !lua_absent(lua_slot(keys, slot))) {
         lua_store(keys, slot, key);
@@ -210,7 +211,7 @@ static zx_value lua_table_entry(zx_value table, zx_value key) {
       }
     }
     if (!found) {
-      unsigned slot = lua_hash_slot(keys, key);
+      unsigned slot = lua_hash_slot(keys, key, lua_key_hash(key));
       if (slot >= capacity || lua_absent(lua_slot(keys, slot))) {
         zxv_throw(zxv_string("invalid key to 'next'"));
       }
