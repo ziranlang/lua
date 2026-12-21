@@ -107,6 +107,23 @@ normalized subnormals, `rep`'s separator, and `%s` converting any value as
 start to the string, so `("abc"):find("", 10)` matches at 4, and a trailing
 `%` in a `gsub` replacement adds a NUL byte, as both Lua 5.1 and LuaJIT do.
 
+`package` holds `require` and its four searchers, `package.loaded`,
+`preload`, `path`, `cpath`, `config`, `searchpath`, `loadlib` and `seeall`,
+as LuaJIT 2.1 defines them. The searchers read the package table they
+opened with, so replacing the `package` global does not redirect them, and
+`require` keeps its loaded table when `package.loaded` is reassigned. A
+module being loaded is marked with LuaJIT's sentinel, the number whose bits
+are `0x8000000000000073`. Errors go through `error` at level 2, positioned
+at a Lua caller, while a searcher that `require` called raises at level 0
+with no position, as in LuaJIT. Paths come from `LUA_PATH` and `LUA_CPATH`,
+where `;;` stands for LuaJIT's defaults under `/usr/local`, and files are
+tested with `host.fopen`. Lua files found on `path` load through the base
+library's `loadfile`, so they need runtime chunk compilation. No loader
+implements the Lua 5.1 C module ABI: a C library found on `cpath` is a load
+error and `loadlib` returns nil, a message and `"absent"`. A guest keeps the
+preload searcher, empty paths and `seeall`. `module` arrives with the
+engine's frame reflection, which `levels.h` reads to count Lua stack levels.
+
 ## Number parsing
 
 `lua_string_number` in `value.h` is Lua's one string-to-number conversion:

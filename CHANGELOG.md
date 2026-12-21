@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add the `package` library as its own family: `require` and its four
+  searchers, `package.loaded`, `preload`, `path`, `cpath`, `config`,
+  `searchpath`, `loadlib` and `seeall`. It matches LuaJIT 2.1 in 53 of 79
+  recorded cases on the interpreter and native code; the rest need runtime
+  chunk compilation or caller positions. Add `levels.h`, which counts Lua
+  stack levels over the engine's frame reflection.
+
 - Add the base library as its own family with a `globals()` bootstrap and
   stable `rawset`, `tonumber` and `tostring` exports for host modules, and
   the table library with Lua 5.1's quicksort. `assert` returns its

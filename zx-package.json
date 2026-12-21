@@ -36,6 +36,10 @@
     "table": {
       "source": "table.c",
       "kind": "library"
+    },
+    "package": {
+      "source": "package.c",
+      "kind": "library"
     }
   },
   "assets": [
