@@ -341,12 +341,18 @@ static zx_value ipairs_step(zx_value context, zx_value arguments) {
   return base_values(zxv_number(index), value);
 }
 
+/* Made on first use: a guest static starts as the number 0, not nothing. */
 static zx_value base_ipairs_step;
+static int base_ipairs_ready;
 
 static zx_value base_ipairs(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
   zx_value table = base_table(arguments, list, 0, "ipairs");
+  if (!base_ipairs_ready) {
+    base_ipairs_step = zxv_bind(ipairs_step, undefined());
+    base_ipairs_ready = 1;
+  }
   zx_value items[3] = {base_ipairs_step, table, zxv_number(0.0)};
   return zxv_pack(zxv_array_from(items, 3));
 }
@@ -629,95 +635,76 @@ static zx_value base_pcall(zx_value context, zx_value arguments) {
   return packed;
 }
 
-static const LuaLibraryEntry base_functions[] = {
-    {"assert", base_assert},     {"collectgarbage", base_collectgarbage},
-    {"error", base_error},       {"gcinfo", base_gcinfo},
-    {"getfenv", base_getfenv},   {"getmetatable", base_getmetatable},
-    {"ipairs", base_ipairs},     {"pairs", base_pairs},
-    {"pcall", base_pcall},       {"print", base_print},
-    {"rawequal", base_rawequal}, {"rawget", base_rawget},
-    {"rawset", base_rawset},     {"select", base_select},
-    {"setfenv", base_setfenv},   {"setmetatable", base_setmetatable},
-    {"tonumber", base_tonumber}, {"type", base_type},
-    {"unpack", base_unpack},
-};
+/* The names each chunk prologue has bound, once per state: a later chunk
+ * never restores a function the program deleted. */
+static zx_value base_installed;
 
-static int base_bound;
-
-/* The bound functions, made once and kept in one table by name: the
- * globals, other families and other modules all see the same values, so
- * print can tell whether tostring was replaced. (Guest C keeps engine
- * values in scalar statics and tables, never in static arrays.) */
-static zx_value base_function_table;
-
-static void base_make_functions(void) {
-  if (is_kind(base_function_table, T_TABLE)) {
-    return;
-  }
-  zx_value table = zxv_table_new(zxv_number(0.0), zxv_number(32.0));
-  base_next_function = library_function("next", base_next);
-  base_tostring_function = library_function("tostring", base_tostring);
-  base_ipairs_step = zxv_bind(ipairs_step, undefined());
-  zxv_table_set(table, key_of(zxv_string("next")), base_next_function);
-  zxv_table_set(table, key_of(zxv_string("tostring")), base_tostring_function);
-  for (unsigned i = 0; i < sizeof base_functions / sizeof base_functions[0]; i++) {
-    zxv_table_set(table, key_of(zxv_string(base_functions[i].name)),
-                  library_function(base_functions[i].name, base_functions[i].function));
-  }
-  base_function_table = table;
-}
-
-static zx_value base_function(const char *name) {
-  base_make_functions();
-  return zxv_table_get(base_function_table, key_of(zxv_string(name)));
-}
-
-static void base_bind(zx_value environment) {
-  base_make_functions();
-  base_environment = environment;
-  zxv_table_set(environment, key_of(zxv_string("next")), base_next_function);
-  zxv_table_set(environment, key_of(zxv_string("tostring")), base_tostring_function);
-  for (unsigned i = 0; i < sizeof base_functions / sizeof base_functions[0]; i++) {
-    zxv_table_set(environment, key_of(zxv_string(base_functions[i].name)),
-                  base_function(base_functions[i].name));
-  }
-  base_bound = 1;
-}
-
-/* Binds the base functions into the globals, as the standard library open
- * does. next and tostring are shared with pairs and print. */
-static zx_value base_open(zx_value context, zx_value arguments) {
+/* install(environment, name, function): binds one base function into the
+ * state's globals with a raw store, as the standard library open does
+ * before any program code runs. Each function is its own export, so an
+ * image keeps only the functions its chunks name; print and pairs also
+ * receive tostring and next. */
+static zx_value base_install(zx_value context, zx_value arguments) {
   (void)context;
-  zx_value environment = library_opening(arguments, base_bound);
-  if (is_nothing(environment)) {
+  zx_value environment = zxv_get(arguments, zxv_number(0.0));
+  zx_value name = zxv_get(arguments, zxv_number(1.0));
+  zx_value function = zxv_get(arguments, zxv_number(2.0));
+  if (!is_kind(base_installed, T_TABLE)) {
+    base_installed = zxv_table_new(zxv_number(0.0), zxv_number(32.0));
+  }
+  zx_value key = key_of(name);
+  if (!is_nothing(zxv_table_get(base_installed, key))) {
     return undefined();
   }
-  base_bind(environment);
-  return environment;
+  zxv_table_set(base_installed, key, zxv_boolean(1));
+  char text[16];
+  copy_chars(name, text, sizeof text);
+  zxv_table_set(library_shared_names(), function, zxv_string(text));
+  if (!strcmp(text, "tostring")) {
+    base_tostring_function = function;
+  } else if (!strcmp(text, "next")) {
+    base_next_function = function;
+  }
+  base_environment = environment;
+  zxv_table_set(environment, key, function);
+  return undefined();
 }
 
 /* The state's global table: created on the first call with _G naming
- * itself and the base functions bound, then the same table every time.
- * The chunk prologue starts from it before opening the other families. */
+ * itself, then the same table every time. Each chunk prologue starts from
+ * it, installs the base functions it can reach and opens the families. */
 static zx_value base_globals_entry(zx_value context, zx_value arguments) {
   (void)context;
   (void)arguments;
   if (!is_kind(base_globals, T_TABLE)) {
     base_globals = zxv_table_new(zxv_number(0.0), zxv_number(64.0));
     zxv_table_set(base_globals, key_of(zxv_string("_G")), base_globals);
-    if (!base_bound) {
-      base_bind(base_globals);
-    }
   }
   return base_globals;
 }
 
 static void zx_module_init(void) {
-  zxv_export("open", zxv_bind(base_open, undefined()));
   zxv_export("globals", zxv_bind(base_globals_entry, undefined()));
-  /* Stable entries for host modules that work on Lua values. */
-  zxv_export("rawset", base_function("rawset"));
-  zxv_export("tonumber", base_function("tonumber"));
-  base_make_functions();
-  zxv_export("tostring", base_tostring_function);
+  zxv_export("install", zxv_bind(base_install, undefined()));
+  zxv_export("assert", zxv_bind(base_assert, undefined()));
+  zxv_export("collectgarbage", zxv_bind(base_collectgarbage, undefined()));
+  zxv_export("error", zxv_bind(base_error, undefined()));
+  zxv_export("gcinfo", zxv_bind(base_gcinfo, undefined()));
+  zxv_export("getfenv", zxv_bind(base_getfenv, undefined()));
+  zxv_export("getmetatable", zxv_bind(base_getmetatable, undefined()));
+  zxv_export("ipairs", zxv_bind(base_ipairs, undefined()));
+  zxv_export("next", zxv_bind(base_next, undefined()));
+  zxv_export("pairs", zxv_bind(base_pairs, undefined()));
+  zxv_export("pcall", zxv_bind(base_pcall, undefined()));
+  zxv_export("print", zxv_bind(base_print, undefined()));
+  zxv_export("rawequal", zxv_bind(base_rawequal, undefined()));
+  zxv_export("rawget", zxv_bind(base_rawget, undefined()));
+  zxv_export("rawset", zxv_bind(base_rawset, undefined()));
+  zxv_export("select", zxv_bind(base_select, undefined()));
+  zxv_export("setfenv", zxv_bind(base_setfenv, undefined()));
+  zxv_export("setmetatable", zxv_bind(base_setmetatable, undefined()));
+  zxv_export("tonumber", zxv_bind(base_tonumber, undefined()));
+  zxv_export("tostring", zxv_bind(base_tostring, undefined()));
+  zxv_export("type", zxv_bind(base_type, undefined()));
+  zxv_export("unpack", zxv_bind(base_unpack, undefined()));
 }
