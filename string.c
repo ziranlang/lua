@@ -11,11 +11,33 @@
 
 /* Arguments ----------------------------------------------------------------*/
 
+/* Literal patterns and search alphabets recur at the same call sites.
+ * Keep one immutable UTF-8 conversion per short text length. Raw byte
+ * strings already have the required representation and never enter here. */
+enum { SHORT_TEXT = 64 };
+
+static zx_value short_texts;
+
 /* luaL_checklstring: a string as its bytes, or a number as its %.14g text. */
 static zx_value string_argument(zx_value arguments, List list, unsigned index,
                                 const char *function) {
   zx_value value = library_argument(arguments, list, index);
   if (is_kind(value, T_STRING)) {
+    if (zxv_is_bytes(value)) {
+      return value;
+    }
+    double length = zxv_length(value);
+    if (length <= SHORT_TEXT) {
+      unsigned at = (unsigned)length * 2;
+      zx_value cache = short_texts;
+      if (zxv_same(lua_slot(cache, at), value)) {
+        return lua_slot(cache, at + 1);
+      }
+      zx_value bytes = zxv_as_bytes(value);
+      lua_store(cache, at, value);
+      lua_store(cache, at + 1, bytes);
+      return bytes;
+    }
     return zxv_as_bytes(value);
   }
   if (is_kind(value, T_NUMBER)) {
@@ -161,8 +183,7 @@ static zx_value string_len(zx_value context, zx_value arguments) {
   return zxv_number(zxv_length(string_argument(arguments, list, 0, "len")));
 }
 
-static zx_value string_sub(zx_value context, zx_value arguments) {
-  (void)context;
+static zx_value sub_range(zx_value arguments) {
   List list = list_of(arguments);
   zx_value bytes = string_argument(arguments, list, 0, "sub");
   long long length = (long long)zxv_length(bytes);
@@ -173,6 +194,24 @@ static zx_value string_sub(zx_value context, zx_value arguments) {
     return library_text("");
   }
   return zxv_units(bytes, (double)(start - 1), (double)(end - start + 1));
+}
+
+/* Fixed numeric positions on an existing byte string need no list expansion,
+ * text conversion or addressable range. Check the bounds before truncation. */
+static zx_value string_sub(zx_value context, zx_value arguments) {
+  (void)context;
+  if (zxv_length(arguments) == 3.0) {
+    zx_value bytes = lua_slot(arguments, 0);
+    zx_value first = lua_slot(arguments, 1), last = lua_slot(arguments, 2);
+    if (zxv_is_bytes(bytes) && is_kind(first, T_NUMBER) && is_kind(last, T_NUMBER)) {
+      double start = zxv_as_number(first), end = zxv_as_number(last);
+      if (start >= 1.0 && end >= start && end <= zxv_length(bytes)) {
+        unsigned at = (unsigned)start - 1;
+        return zxv_units(bytes, (double)at, (double)((unsigned)end - at));
+      }
+    }
+  }
+  return sub_range(arguments);
 }
 
 static zx_value string_case(zx_value arguments, int upper, const char *function) {
@@ -268,8 +307,7 @@ static zx_value string_reverse(zx_value context, zx_value arguments) {
 }
 
 /* byte(s [, i [, j]]): the byte values from i through j, j defaulting to i. */
-static zx_value string_byte(zx_value context, zx_value arguments) {
-  (void)context;
+static zx_value byte_range(zx_value arguments) {
   List list = list_of(arguments);
   zx_value bytes = string_argument(arguments, list, 0, "byte");
   long long length = (long long)zxv_length(bytes);
@@ -301,6 +339,20 @@ static zx_value string_byte(zx_value context, zx_value arguments) {
   zx_value result = zxv_pack(zxv_array_from(items, count));
   free(items);
   return result;
+}
+
+static zx_value string_byte(zx_value context, zx_value arguments) {
+  (void)context;
+  if (zxv_length(arguments) == 2.0) {
+    zx_value bytes = lua_slot(arguments, 0), index = lua_slot(arguments, 1);
+    if (zxv_is_bytes(bytes) && is_kind(index, T_NUMBER)) {
+      double position = zxv_as_number(index);
+      if (position >= 1.0 && position <= zxv_length(bytes)) {
+        return zxv_number(zxv_char_code(bytes, (double)((unsigned)position - 1)));
+      }
+    }
+  }
+  return byte_range(arguments);
 }
 
 static zx_value string_char(zx_value context, zx_value arguments) {
@@ -846,16 +898,43 @@ static int pattern_special(const char *p, unsigned length) {
   return 0;
 }
 
+static zx_value find_positions(double start, double width) {
+  zx_value positions[2] = {zxv_number(start + 1.0), zxv_number(start + width)};
+  return library_values(positions, 2);
+}
+
+/* A single unanchored bracket class has no captures or backtracking.
+ * Ask the shared matcher once for each distinct byte encountered. Only
+ * the most recent short class is retained. No subject pointers escape. */
+static zx_value cached_set;
+static unsigned char membership[256];
+
+static zx_value find_set(zx_value key, const char *p, unsigned width, const char *s,
+                         unsigned start, unsigned length, int find) {
+  if (!zxv_same(cached_set, key)) {
+    memset(membership, 0, sizeof membership);
+    cached_set = key;
+  }
+  for (unsigned i = start; i < length; i++) {
+    unsigned byte = (unsigned char)s[i];
+    if (!membership[byte]) {
+      membership[byte] = zxp_match_set(byte, p, p + width - 1) ? 2 : 1;
+    }
+    if (membership[byte] == 2) {
+      return find ? find_positions((double)i, 1.0) : zxv_bytes_from(s + i, 1);
+    }
+  }
+  return undefined();
+}
+
 static zx_value find_or_match(zx_value arguments, int find, const char *function) {
   List list = list_of(arguments);
   zx_value subject = string_argument(arguments, list, 0, function);
   zx_value pattern_value = string_argument(arguments, list, 1, function);
   long long init = string_optional(arguments, list, 2, 1, function);
-  int plain = find && zxv_truth(library_argument(arguments, list, 3));
-  unsigned pattern_length;
-  char *p = string_copy(pattern_value, &pattern_length);
-  unsigned length;
-  const char *s = string_view(subject, &length);
+  zx_value flag = find ? library_argument(arguments, list, 3) : undefined();
+  int plain = !lua_absent(flag) && !zxv_same(flag, zxv_boolean(0));
+  unsigned length = (unsigned)zxv_length(subject);
   /* The start clips to the string, so an empty match can still follow it. */
   if (init < 0) {
     init = (long long)length + init + 1;
@@ -867,23 +946,25 @@ static zx_value find_or_match(zx_value arguments, int find, const char *function
     init = (long long)length + 1;
   }
   unsigned start = (unsigned)init - 1;
+  unsigned pattern_length = (unsigned)zxv_length(pattern_value);
+  char *p = plain ? NULL : string_copy(pattern_value, &pattern_length);
   if (find && (plain || !pattern_special(p, pattern_length))) {
-    zx_value result = undefined();
-    for (unsigned i = start; i + pattern_length <= length; i++) {
-      if (!memcmp(s + i, p, pattern_length)) {
-        zx_value positions[2] = {zxv_number((double)i + 1),
-                                 zxv_number((double)(i + pattern_length))};
-        result = library_values(positions, 2);
-        break;
-      }
-    }
     free(p);
-    return result;
+    double at = zxv_find(subject, pattern_value, (double)start);
+    return at < 0.0 ? undefined() : find_positions(at, (double)pattern_length);
   }
+  const char *s = string_view(subject, &length);
   ZxTextPattern m;
   m.source_start = s;
   m.source_end = s + length;
   m.pattern_end = p + pattern_length;
+  if (*p == '[' && pattern_length <= SHORT_TEXT &&
+      zxp_class_end(&m, p) == m.pattern_end) {
+    zx_value result =
+        find_set(pattern_value, p, pattern_length, s, start, length, find);
+    free(p);
+    return result;
+  }
   const char *pattern = p;
   int anchor = *pattern == '^' && pattern_length;
   if (anchor) {
@@ -1123,5 +1204,7 @@ static zx_value string_open(zx_value context, zx_value arguments) {
 }
 
 static void zx_module_init(void) {
+  short_texts = zxv_array();
+  lua_store(short_texts, SHORT_TEXT * 2 + 1, undefined());
   zxv_export("open", zxv_bind(string_open, undefined()));
 }

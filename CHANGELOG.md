@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Read in-bounds byte ranges directly and reuse short text conversions.
+  Search literals with the bulk string operation and reuse byte membership
+  for a single bracket class. Treat zero and empty strings as true when
+  selecting plain searches in `string.find`.
+
 - Update existing array slots directly on tables without metatables. Skip
   redundant hash probes and reuse field lookup data within each read.
 
