@@ -595,7 +595,7 @@ static zx_value index_error(zx_value name, zx_value object) {
  * hints, never table references or values. Each hit must match the original
  * text and the current key at that slot, even after a resize or a switch to
  * a different table. Lua byte strings already have their final spelling. */
-enum { FIELD_HINTS = 256 };
+enum { FIELD_HINTS = 256, SHORT_FIELD = 64, FIELD_RECENT = FIELD_HINTS * 3 };
 
 static zx_value field_hints;
 
@@ -624,13 +624,29 @@ static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
       zx_value value;
       double length =
           is_kind(key, T_STRING) && !zxv_is_bytes(key) ? zxv_length(key) : 0.0;
-      if (length > 0.0 && length <= 64.0) {
-        unsigned first = (unsigned)zxv_char_code(key, 0.0);
-        unsigned last = (unsigned)zxv_char_code(key, length - 1.0);
-        unsigned at =
-            3 * (((unsigned)length * 31u + first * 17u + last) & (FIELD_HINTS - 1));
+      if (length > 0.0 && length <= SHORT_FIELD) {
+        /* Two recent offsets per length avoid decoding characters for
+         * repeated names. Hash collisions can replace either entry, so
+         * always compare its current text before using the bytes. */
+        unsigned recent = FIELD_RECENT + 2 * ((unsigned)length - 1);
+        unsigned at = (unsigned)zxv_as_number(lua_slot(field_hints, recent));
+        int hit = zxv_same(lua_slot(field_hints, at), key);
+        if (!hit) {
+          unsigned previous = at;
+          at = (unsigned)zxv_as_number(lua_slot(field_hints, recent + 1));
+          hit = zxv_same(lua_slot(field_hints, at), key);
+          if (!hit) {
+            unsigned first = (unsigned)zxv_char_code(key, 0.0);
+            unsigned last = (unsigned)zxv_char_code(key, length - 1.0);
+            at =
+                3 * (((unsigned)length * 31u + first * 17u + last) & (FIELD_HINTS - 1));
+            lua_store(field_hints, recent + 1, zxv_number((double)previous));
+            lua_store(field_hints, recent, zxv_number((double)at));
+            hit = zxv_same(lua_slot(field_hints, at), key);
+          }
+        }
         zx_value bytes = undefined();
-        if (zxv_same(lua_slot(field_hints, at), key)) {
+        if (hit) {
           bytes = lua_slot(field_hints, at + 1);
           unsigned slot = (unsigned)zxv_as_number(lua_slot(field_hints, at + 2));
           zx_value keys = lua_slot(object, 2);
@@ -1533,7 +1549,9 @@ static zx_value closure_entry(zx_value function, zx_value environment) {
 
 static void zx_module_init(void) {
   field_hints = zxv_array();
-  lua_store(field_hints, FIELD_HINTS * 3 - 1, undefined());
+  for (unsigned i = FIELD_RECENT; i < FIELD_RECENT + 2 * SHORT_FIELD; i++) {
+    lua_store(field_hints, i, zxv_number(0.0));
+  }
   zxv_export("for_number", zxv_callback(for_number));
   zxv_export("index", zxv_callback(index_entry));
   zxv_export("set_index", zxv_callback(set_index_entry));

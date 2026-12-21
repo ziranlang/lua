@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reuse the two most recent field lookup offsets for each short name length.
+  Validate the name and live table key on every read, including after a resize.
+
 - Return scalar results from short Lua calls directly and read dense numeric
   indices without repeating table checks. Retain the function name when a
   tail call to a library closure raises an argument error.
