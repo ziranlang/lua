@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Locate short field hints directly from the length, middle and last code
+  units. Verify the full name and live table key before reading a cached slot.
+
 - Add `collectgarbage` and `gcinfo` to the base library over the engine's
   collector controls, with LuaJIT 2.1's options and result types.
 

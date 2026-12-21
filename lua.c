@@ -595,26 +595,19 @@ static zx_value index_error(zx_value name, zx_value object) {
  * hints, never table references or values. Each hit must match the original
  * text and the current key at that slot, even after a resize or a switch to
  * a different table. Lua byte strings already have their final spelling. */
-enum {
-  FIELD_HINTS = 256,
-  SHORT_FIELD = 64,
-  FIELD_WIDTH = 4,
-  FIELD_RECENT = FIELD_HINTS * FIELD_WIDTH
-};
+enum { FIELD_HINTS = 256, SHORT_FIELD = 64, FIELD_WIDTH = 4 };
 
 static zx_value field_hints;
 
-/* Only cold names need character reads. Recent positions are hints too,
- * since different names can map to the same entry. */
-static unsigned field_position(zx_value hints, zx_value text, unsigned length,
-                               unsigned recent, unsigned previous) {
-  unsigned first = (unsigned)zxv_char_code(text, 0.0);
-  unsigned last = (unsigned)zxv_char_code(text, (double)length - 1.0);
-  unsigned at = FIELD_WIDTH * ((length * 31u + first * 17u + last) & (FIELD_HINTS - 1));
-  lua_store(hints, recent + 1, zxv_number((double)previous));
-  lua_store(hints, recent, zxv_number((double)at));
-  return at;
-}
+/* The middle unit separates equal-length names with the same prefix and
+ * suffix. Only the full text and current table key can establish a hit.
+ * Pass a stable text register and a nonzero, bounded length. */
+#define field_position(text, length)                                                   \
+  (FIELD_WIDTH *                                                                       \
+   (((unsigned)(length) * 31u +                                                        \
+     (unsigned)zxv_char_code((text), (double)((unsigned)(length) >> 1)) * 17u +        \
+     (unsigned)zxv_char_code((text), (length) - 1.0)) &                                \
+    (FIELD_HINTS - 1)))
 
 /* Cache the full hash alongside the byte spelling. A slot can move when a
  * table grows, but the initial probe is always hash modulo current capacity.
@@ -661,17 +654,7 @@ static void plain_store(zx_value table, zx_value key, zx_value value) {
   if (is_kind(key, T_STRING) && !zxv_is_bytes(key)) {
     double length = zxv_length(key);
     if (length > 0.0 && length <= SHORT_FIELD) {
-      zx_value hints = field_hints;
-      unsigned recent = FIELD_RECENT + 2 * ((unsigned)length - 1);
-      unsigned at = (unsigned)zxv_as_number(lua_slot(hints, recent));
-      if (!zxv_same(lua_slot(hints, at), key)) {
-        unsigned previous = at;
-        at = (unsigned)zxv_as_number(lua_slot(hints, recent + 1));
-        if (!zxv_same(lua_slot(hints, at), key)) {
-          at = field_position(hints, key, (unsigned)length, recent, previous);
-        }
-      }
-      field_access(table, key, at, 1, value);
+      field_access(table, key, field_position(key, length), 1, value);
       return;
     }
   }
@@ -688,23 +671,9 @@ static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
       int kind = (int)zxv_value_type(key);
       double length = kind == T_STRING && !zxv_is_bytes(key) ? zxv_length(key) : 0.0;
       if (length > 0.0 && length <= SHORT_FIELD) {
-        /* Two recent offsets per length avoid decoding characters for
-         * repeated names. Hash collisions can replace either entry, so
-         * always compare its current text before using the bytes. */
         zx_value hints = field_hints;
-        unsigned recent = FIELD_RECENT + 2 * ((unsigned)length - 1);
-        unsigned at = (unsigned)zxv_as_number(lua_slot(hints, recent));
-        int hit = zxv_same(lua_slot(hints, at), key);
-        if (!hit) {
-          unsigned previous = at;
-          at = (unsigned)zxv_as_number(lua_slot(hints, recent + 1));
-          hit = zxv_same(lua_slot(hints, at), key);
-          if (!hit) {
-            at = field_position(hints, key, (unsigned)length, recent, previous);
-            hit = zxv_same(lua_slot(hints, at), key);
-          }
-        }
-        if (hit) {
+        unsigned at = field_position(key, length);
+        if (zxv_same(lua_slot(hints, at), key)) {
           zx_value bytes = lua_slot(hints, at + 1);
           unsigned slot = (unsigned)zxv_as_number(lua_slot(hints, at + 2));
           zx_value keys = lua_slot(object, 2);
@@ -1686,9 +1655,7 @@ static zx_value foreign_set(zx_value object, zx_value key, zx_value value) {
 
 static void zx_module_init(void) {
   field_hints = zxv_array();
-  for (unsigned i = FIELD_RECENT; i < FIELD_RECENT + 2 * SHORT_FIELD; i++) {
-    lua_store(field_hints, i, zxv_number(0.0));
-  }
+  lua_store(field_hints, FIELD_HINTS * FIELD_WIDTH - 1, undefined());
   zxv_export("foreign_table", zxv_callback(foreign_table));
   zxv_export("foreign_get", zxv_callback(foreign_get));
   zxv_export("foreign_has", zxv_callback(foreign_has));
