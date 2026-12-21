@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Record Lua environment capture indices as explicit function properties and
+  resolve callable tail targets in the module before ordinary engine calls.
+
 - Add the `package` library as its own family: `require` and its four
   searchers, `package.loaded`, `preload`, `path`, `cpath`, `config`,
   `searchpath`, `loadlib` and `seeall`. It matches LuaJIT 2.1 in 53 of 79

@@ -46,3 +46,5 @@ export declare function index(...args: any[]): any;
 export declare function for_number(...args: any[]): any;
 
 export declare function pack(...args: any[]): any;
+
+export declare function closure(...args: any[]): any;

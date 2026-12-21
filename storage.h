@@ -360,6 +360,14 @@ static zx_value lua_tail_request(zx_value function, zx_value arguments) {
   return request;
 }
 
+/* The frontend records which capture is the environment. This property is
+ * module data; the runner neither creates nor interprets it. */
+static int lua_is_function(zx_value function) {
+  return (int)zxv_value_type(function) == T_FUNCTION &&
+         (int)zxv_value_type(
+             zxv_get(function, zxv_string("[[ziran/lua:environment]]"))) == T_NUMBER;
+}
+
 static zx_value lua_finish_call(zx_value result) {
   while ((int)zxv_value_type(result) == T_ARRAY &&
          zxv_same(zxv_get(result, zxv_string("[[ziran/lua:tail]]")), zxv_boolean(1))) {

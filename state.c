@@ -4,4 +4,6 @@
 static void zx_module_init(void) {
   zx_value metadata[2] = {zxv_array(), zxv_array()};
   zxv_export("metadata", zxv_array_from(metadata, 2));
+  /* A shared cell: library.h creates its names table lazily in slot zero. */
+  zxv_export("names", zxv_array());
 }

@@ -184,7 +184,9 @@ static zx_value table_record(zx_value table) {
  * ZX convention for host functions and keeps self as the first argument
  * for closures. Takes ownership of the caller's mutable argument buffer
  * and returns the raw result, packs included. */
-static zx_value call(zx_value fn, zx_value *items, unsigned count, int receiver) {
+static zx_value call_target(zx_value fn, zx_value **arguments, unsigned *length) {
+  zx_value *items = *arguments;
+  unsigned count = *length;
   for (int depth = 0; !is_kind(fn, T_FUNCTION); depth++) {
     zx_value handler = metamethod(fn, "__call");
     if (is_nothing(handler) || depth > 100) {
@@ -203,6 +205,13 @@ static zx_value call(zx_value fn, zx_value *items, unsigned count, int receiver)
     count++;
     fn = handler;
   }
+  *arguments = items;
+  *length = count;
+  return fn;
+}
+
+static zx_value call(zx_value fn, zx_value *items, unsigned count, int receiver) {
+  fn = call_target(fn, &items, &count);
   if (zxv_is_closure(fn)) {
     /* Only declared parameters request conversions. Argument packs, dynamic
      * values and any extra arguments retain their original representation. */
@@ -344,9 +353,8 @@ static zx_value call_entry(zx_value mode, zx_value arguments) {
   return keep || !is_kind(result, T_ARRAY) ? result : first(result);
 }
 
-/* Builds the tail request [fn, arguments...] that the runner follows to
- * replace the calling frame. The entry's name text rides at index one and
- * is not an argument. */
+/* Builds a module tail request, followed by the module call boundary. The
+ * entry's name at index one is not an argument. */
 static zx_value tail_body(zx_value arguments) {
   List list = list_of(arguments);
   if (list.total < 1) {
@@ -357,6 +365,10 @@ static zx_value tail_body(zx_value arguments) {
   zx_value *items = malloc((count ? count : 1) * sizeof *items);
   for (unsigned i = 0; i < count; i++) {
     items[i] = list_item(arguments, list.fixed, i + 2);
+  }
+  fn = call_target(fn, &items, &count);
+  if (!lua_is_function(fn)) {
+    return call(fn, items, count, 0);
   }
   zx_value span = zxv_array_from(items, count);
   free(items);
@@ -1452,6 +1464,11 @@ static zx_value pack_entry(zx_value values) {
   return zxv_pack(values);
 }
 
+static zx_value closure_entry(zx_value function, zx_value environment) {
+  zxv_set(function, zxv_string("[[ziran/lua:environment]]"), environment);
+  return function;
+}
+
 static void zx_module_init(void) {
   zxv_export("for_number", zxv_callback(for_number));
   zxv_export("index", zxv_callback(index_entry));
@@ -1477,4 +1494,5 @@ static void zx_module_init(void) {
   zxv_export("site", zxv_callback(site_entry));
   zxv_export("values_fixed", zxv_callback(values_fixed));
   zxv_export("pack", zxv_callback(pack_entry));
+  zxv_export("closure", zxv_callback(closure_entry));
 }
