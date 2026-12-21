@@ -78,9 +78,16 @@ table, made on first use with `_G` naming itself and these functions bound;
 the chunk prologue starts from it. The functions are made once, so the
 globals and the module's `rawset`, `tonumber` and `tostring` exports are the
 same values, and `print` calls the global `tostring` only when a program
-replaced it. Raw reads and writes never run metamethods. `error` raises its
-message as given; the position prefix for levels above zero follows the
-engine's frame builtins, as do `xpcall`, `getfenv` and `setfenv`.
+replaced it. Raw reads and writes never run metamethods. `error` prefixes a
+string or number message with the position of the function at its level (1,
+the caller, by default), as `luaL_where` does, and raises any other value as
+given. `getfenv` and `setfenv` take a function or a stack level counted by
+`levels.h`: a library function and level 0 report the state's global table,
+`setfenv(0, t)` replaces it, and a library function's environment cannot
+change. Library errors, argument errors included, carry the position of the
+Lua function that called the library function, as `luaL_error` gives them;
+`assert` positions a string or number message the same way. `xpcall` waits
+for the engine's handler-protected call.
 
 `table` is Lua 5.1's table library with raw reads and writes: concat,
 insert, remove, sort, maxn and the compatibility entries foreach,

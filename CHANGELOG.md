@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `getfenv` and `setfenv` to the base library over `levels.h`, position
+  `error` messages at their level, and give library errors, argument
+  errors and `assert` messages the caller's position as LuaJIT does.
+
 - Construct the math callback table when the math family opens, so unused math
   functions are not retained by file-scope pointer initialization.
 

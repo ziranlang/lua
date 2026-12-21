@@ -58,8 +58,26 @@ static zx_value library_shared_names(void) {
   return library_names;
 }
 
+/* "short_src:line: " of a Lua level, from levels.h, which this header
+ * includes at its end. */
+static zx_value lua_where(double level);
+static zx_value library_text(const char *text);
+
+/* Raises MESSAGE as luaL_error does: after the position of the Lua function
+ * that called the library function (level 1), or as given when that caller
+ * is not Lua. */
+static zx_value library_raise(zx_value message) {
+  zxv_throw(zxv_concat(lua_where(1.0), message));
+  return undefined();
+}
+
+static zx_value library_error(const char *message) {
+  return library_raise(library_text(message));
+}
+
 /* "bad argument #2 to 'name' (message)", the shape of every library
- * argument error, worded for the call site as luaL_argerror does. */
+ * argument error, worded and positioned for the call site as luaL_argerror
+ * does. */
 static zx_value library_argument_error(unsigned index, const char *function,
                                        const char *message) {
   zx_value label = zxv_string("?");
@@ -79,7 +97,9 @@ static zx_value library_argument_error(unsigned index, const char *function,
       }
     }
   }
-  return argument_error(index, function, message, label, method);
+  char text[512];
+  argument_text(text, sizeof text, index, function, message, label, method);
+  return library_raise(library_text(text));
 }
 
 /* "number expected, got string". An argument past the end of the call is
@@ -245,5 +265,7 @@ static void library_register(zx_value environment, const char *name, zx_value ta
     }
   }
 }
+
+#include "levels.h"
 
 #endif

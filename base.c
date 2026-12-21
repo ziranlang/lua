@@ -7,7 +7,7 @@
  * engine's reflection and loader builtins exist. */
 #include <stdint.h>
 #include <zx.h>
-#include "library.h"
+#include "levels.h"
 
 /* luaL_optint: a missing or nil argument takes the default, any other
  * value must convert to a number, which truncates like the C cast to int
@@ -137,6 +137,11 @@ static zx_value base_tonumber(zx_value context, zx_value arguments) {
 
 static zx_value base_environment, base_tostring_function, base_next_function;
 
+/* The state's global table, the thread environment of Lua 5.1: made by
+ * globals() and replaced by setfenv(0, table). */
+static zx_value base_globals;
+static zx_value base_globals_entry(zx_value context, zx_value arguments);
+
 static int base_nil(zx_value value) {
   return is_nothing(value) || is_kind(value, T_NULL);
 }
@@ -208,7 +213,7 @@ static zx_value base_print(zx_value context, zx_value arguments) {
         format_number(zxv_as_number(text), digits);
         text = library_text(digits);
       } else if (!is_kind(text, T_STRING)) {
-        return fail("'tostring' must return a string to 'print'", "", "", "");
+        return library_error("'tostring' must return a string to 'print'");
       }
     }
     if (i) {
@@ -296,7 +301,7 @@ static zx_value base_setmetatable(zx_value context, zx_value arguments) {
   zx_value old = zxv_table_meta(table);
   if (is_kind(old, T_TABLE) &&
       !base_nil(zxv_table_get(old, key_of(zxv_string("__metatable"))))) {
-    return fail("cannot change a protected metatable", "", "", "");
+    return library_error("cannot change a protected metatable");
   }
   zxv_table_set_meta(table, base_nil(metatable) ? undefined() : metatable);
   return table;
@@ -393,7 +398,7 @@ static zx_value base_unpack(zx_value context, zx_value arguments) {
   }
   long long count = last - first + 1;
   if (count <= 0 || count + (long long)list.total > 8000) {
-    return fail("too many results to unpack", "", "", "");
+    return library_error("too many results to unpack");
   }
   zx_value *items = malloc((size_t)count * sizeof *items);
   if (!items) {
@@ -418,11 +423,15 @@ static zx_value base_assert(zx_value context, zx_value arguments) {
   List list = list_of(arguments);
   zx_value value = base_any(arguments, list, 0, "assert");
   if (!base_truth(value)) {
-    if (list.total > 1) {
-      zxv_throw(library_argument(arguments, list, 1));
-      return undefined();
+    zx_value message = library_argument(arguments, list, 1);
+    if (list.total < 2) {
+      return library_error("assertion failed!");
     }
-    return fail("assertion failed!", "", "", "");
+    if (is_kind(message, T_STRING) || is_kind(message, T_NUMBER)) {
+      return library_raise(library_tostring(message));
+    }
+    zxv_throw(message);
+    return undefined();
   }
   /* Every argument comes back as the results, a trailing pack expanded. */
   zx_value *items = malloc(list.total * sizeof *items);
@@ -441,14 +450,77 @@ static zx_value base_assert(zx_value context, zx_value arguments) {
  * message with the position of the function at LEVEL (1 by default; 0 for
  * none); that prefix needs the engine's frame builtin, so this raises the
  * message as given until it exists. */
+/* error(message [, level]): raises the message. A string or number message
+ * first gets "short_src:line: " of the function LEVEL levels up (1, the
+ * caller of error, by default), joined with .. as luaB_error prepends
+ * luaL_where; level 0, a library-function level and any other value raise
+ * the message as given. */
 static zx_value base_error(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
+  long long level = 1;
   if (!base_nil(library_argument(arguments, list, 1))) {
-    base_int(arguments, list, 1, "error");
+    level = base_int(arguments, list, 1, "error");
   }
-  zxv_throw(library_argument(arguments, list, 0));
+  zx_value message = library_argument(arguments, list, 0);
+  if (level > 0 && (is_kind(message, T_STRING) || is_kind(message, T_NUMBER))) {
+    zx_value parts[2] = {lua_where((double)level), message};
+    message = zxv_call(zx_import("./lua.c", "concat"), zxv_array_from(parts, 2));
+  }
+  zxv_throw(message);
   return undefined();
+}
+
+/* The function getfenv and setfenv act on, as Lua 5.1's getfunc picks it: a
+ * function argument, or the function at a stack level (1, the caller, when
+ * OPTIONAL and the argument is nil or absent). *LEVEL is that level, or -1
+ * for a function argument. */
+static zx_value base_fenv_function(zx_value arguments, List list, int optional,
+                                   const char *name, double *level) {
+  zx_value value = library_argument(arguments, list, 0);
+  *level = -1.0;
+  if (is_kind(value, T_FUNCTION)) {
+    return value;
+  }
+  long long wanted =
+      optional && base_nil(value) ? 1 : base_int(arguments, list, 0, name);
+  LuaLevel found;
+  if (wanted < 0 || !lua_level((double)wanted, &found)) {
+    return library_argument_error(0, name, "invalid level");
+  }
+  *level = (double)wanted;
+  return found.function;
+}
+
+/* getfenv([f]): a Lua function's environment; a library (C) function and
+ * level 0 report the state's global table. */
+static zx_value base_getfenv(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  double level;
+  zx_value environment =
+      lua_environment(base_fenv_function(arguments, list, 1, "getfenv", &level));
+  return is_kind(environment, T_TABLE) ? environment
+                                       : base_globals_entry(undefined(), undefined());
+}
+
+/* setfenv(f, table): replaces a Lua function's environment and returns the
+ * function; setfenv(0, table) replaces the state's global table and returns
+ * nothing. A library function's environment cannot change. */
+static zx_value base_setfenv(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value environment = base_table(arguments, list, 1, "setfenv");
+  double level;
+  zx_value function = base_fenv_function(arguments, list, 0, "setfenv", &level);
+  if (level == 0.0) {
+    base_globals = environment;
+    return base_none();
+  }
+  if (!lua_set_environment(function, environment)) {
+    return library_error("'setfenv' cannot change environment of given object");
+  }
+  return function;
 }
 
 /* The protected body: calls the function with the remaining values and
@@ -498,20 +570,14 @@ static zx_value base_pcall(zx_value context, zx_value arguments) {
 }
 
 static const LuaLibraryEntry base_functions[] = {
-    {"assert", base_assert},
-    {"error", base_error},
-    {"getmetatable", base_getmetatable},
-    {"ipairs", base_ipairs},
-    {"pairs", base_pairs},
-    {"pcall", base_pcall},
-    {"print", base_print},
-    {"rawequal", base_rawequal},
-    {"rawget", base_rawget},
-    {"rawset", base_rawset},
-    {"select", base_select},
-    {"setmetatable", base_setmetatable},
-    {"tonumber", base_tonumber},
-    {"type", base_type},
+    {"assert", base_assert},     {"error", base_error},
+    {"getfenv", base_getfenv},   {"getmetatable", base_getmetatable},
+    {"ipairs", base_ipairs},     {"pairs", base_pairs},
+    {"pcall", base_pcall},       {"print", base_print},
+    {"rawequal", base_rawequal}, {"rawget", base_rawget},
+    {"rawset", base_rawset},     {"select", base_select},
+    {"setfenv", base_setfenv},   {"setmetatable", base_setmetatable},
+    {"tonumber", base_tonumber}, {"type", base_type},
     {"unpack", base_unpack},
 };
 
@@ -572,8 +638,6 @@ static zx_value base_open(zx_value context, zx_value arguments) {
 /* The state's global table: created on the first call with _G naming
  * itself and the base functions bound, then the same table every time.
  * The chunk prologue starts from it before opening the other families. */
-static zx_value base_globals;
-
 static zx_value base_globals_entry(zx_value context, zx_value arguments) {
   (void)context;
   (void)arguments;
