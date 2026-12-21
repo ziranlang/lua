@@ -804,16 +804,6 @@ static int string_order(zx_value a, zx_value b) {
   return zxv_less_equal(a, b) ? -1 : 1;
 }
 
-/* Lua equality under a strict tagged same-value primitive: every nothing is
- * nil, so null and undefined compare equal, while the primitive keeps its
- * distinctions for live values. */
-static int lua_same(zx_value a, zx_value b) {
-  if (is_nothing(a) || is_kind(a, T_NULL)) {
-    return is_nothing(b) || is_kind(b, T_NULL);
-  }
-  return zxv_same(a, b);
-}
-
 static int equal_metamethod(zx_value a, zx_value b) {
   zx_value first_handler = metamethod(a, "__eq");
   zx_value second_handler = metamethod(b, "__eq");
@@ -855,8 +845,10 @@ static int less(zx_value a, zx_value b, int or_equal) {
 
 static zx_value compare_entry(zx_value op_value, zx_value a, zx_value b) {
   unsigned op = (unsigned)zxv_as_number(op_value);
-  int type = type_of(a);
-  if (type == T_NUMBER && is_kind(b, T_NUMBER)) {
+  /* Only table and userdata equality can need the module's logical type.
+   * Raw tags suffice for numbers, strings and the two representations of nil. */
+  int type = (int)zxv_value_type(a);
+  if (type == T_NUMBER && (int)zxv_value_type(b) == T_NUMBER) {
     double x = zxv_as_number(a), y = zxv_as_number(b);
     switch (op) {
     case 0:
@@ -875,13 +867,19 @@ static zx_value compare_entry(zx_value op_value, zx_value a, zx_value b) {
   }
   if (op <= 1) {
     int equal;
-    if (type == T_STRING && is_kind(b, T_STRING) &&
-        zxv_is_bytes(a) != zxv_is_bytes(b)) {
+    if (type == T_VOID || type == T_NULL) {
+      int other = (int)zxv_value_type(b);
+      equal = other == T_VOID || other == T_NULL;
+    } else if (type == T_STRING && (int)zxv_value_type(b) == T_STRING &&
+               zxv_is_bytes(a) != zxv_is_bytes(b)) {
       equal = !string_order(a, b);
     } else {
-      equal = lua_same(a, b);
-      if (!equal && (type == T_TABLE || type == T_USERDATA) && type == type_of(b)) {
-        equal = equal_metamethod(a, b);
+      equal = zxv_same(a, b);
+      if (!equal && (type == T_ARRAY || type == T_TABLE || type == T_USERDATA)) {
+        int kind = type_of(a);
+        if ((kind == T_TABLE || kind == T_USERDATA) && kind == type_of(b)) {
+          equal = equal_metamethod(a, b);
+        }
       }
     }
     return zxv_boolean(op == 0 ? equal : !equal);

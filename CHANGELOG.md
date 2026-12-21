@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Compare numbers and strings using their raw value tags. Check for Lua
+  table and userdata equality handlers only when distinct values can use them.
 - Move the `string` library into its own family over neutral byte-string
   builtins, with patterns on the shared `ziran/text` matcher and exact
   `printf` digits from `ziran/math`. `format` now rounds ties to even, pads
