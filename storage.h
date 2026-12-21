@@ -317,6 +317,23 @@ static zx_value lua_as_bytes(zx_value value) {
   return result;
 }
 
+/* A Lua string may contain embedded NULs. Decode the whole byte span at
+ * the language boundary and leave non-string table entries untouched. */
+static zx_value lua_as_text(zx_value value) {
+  if ((int)zxv_value_type(value) != T_STRING || !zxv_is_bytes(value)) {
+    return value;
+  }
+  unsigned length = (unsigned)zxv_length(value);
+  char *bytes = zxv_utf8(value);
+  if (!bytes) {
+    zxv_throw(zxv_string("not enough memory"));
+    return zxv_undefined();
+  }
+  zx_value text = zxv_string_from_utf8(bytes, length);
+  free(bytes);
+  return text;
+}
+
 static zx_value lua_literal_bytes(zx_value value) {
   if ((int)zxv_value_type(value) != T_STRING || zxv_is_bytes(value)) {
     return value;
@@ -442,7 +459,7 @@ static zx_value lua_call3(zx_value function, zx_value a, zx_value b, zx_value c)
 #define zxv_pack lua_pack
 #define zxv_as_bytes lua_as_bytes
 #define zxv_as_literal_bytes lua_literal_bytes
-#define zxv_as_text zxv_to_string
+#define zxv_as_text lua_as_text
 #define zxv_sequence_length lua_sequence_length
 #define zxv_tail_request lua_tail_request
 #define zxv_invoke_values lua_invoke

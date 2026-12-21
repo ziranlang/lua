@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Decode Lua byte strings as UTF-8 when passing text to other languages.
+  Preserve embedded NULs and the types of non-string array and record values.
+
 - Reuse short field names and hashes across Lua table reads and writes.
   Fill positional constructor slots directly and keep diagnostic buffers
   out of successful assignments.

@@ -1638,8 +1638,8 @@ static zx_value foreign_call(zx_value function, zx_value arguments) {
 }
 
 static zx_value foreign_value(zx_value value) {
-  if (is_kind(value, T_STRING) && zxv_is_bytes(value)) {
-    return zxv_to_string(value);
+  if (is_kind(value, T_STRING)) {
+    return zxv_as_text(value);
   }
   if (is_kind(value, T_FUNCTION)) {
     zx_value key = zxv_string("[[ziran/lua:foreign]]");
