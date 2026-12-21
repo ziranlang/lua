@@ -40,6 +40,10 @@
     "package": {
       "source": "package.c",
       "kind": "library"
+    },
+    "debug": {
+      "source": "debug.c",
+      "kind": "library"
     }
   },
   "assets": [

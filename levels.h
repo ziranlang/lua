@@ -14,9 +14,8 @@
 
 typedef struct {
   zx_value function;
-  double line;  /* the current line of a Lua level, or -1 */
-  double depth; /* the engine frame, for its locals */
-  int lua;      /* 1 for Lua source, 0 for a library (C) function */
+  double line; /* the current line of a Lua level, or -1 */
+  int lua;     /* 1 for Lua source, 0 for a library (C) function */
 } LuaLevel;
 
 static int level_lua_function(zx_value function) {
@@ -27,8 +26,24 @@ static int level_library_function(zx_value function) {
   return is_kind(zxv_table_get(library_shared_names(), function), T_STRING);
 }
 
+/* Whether a frame's function is a Lua level: a Lua function, or a library
+ * function, which Lua sees as a C function. */
+static int level_counts(zx_value frame, LuaLevel *out) {
+  zx_value function = zxv_get(frame, zxv_number(0.0));
+  int lua = level_lua_function(function);
+  if (!lua && !level_library_function(function)) {
+    return 0;
+  }
+  out->function = function;
+  out->line = lua ? zxv_as_number(zxv_get(frame, zxv_number(1.0))) : -1.0;
+  out->lua = lua;
+  return 1;
+}
+
 /* The function at Lua level LEVEL from the library function calling this,
- * or 0 past the outermost level. */
+ * or 0 past the outermost level. Level 0 is that library function. Helper
+ * frames between are neither Lua nor library functions, so they never
+ * count. */
 static int lua_level(double level, LuaLevel *out) {
   double counted = -1.0;
   for (double depth = 0.0;; depth++) {
@@ -36,19 +51,36 @@ static int lua_level(double level, LuaLevel *out) {
     if (!is_kind(frame, T_ARRAY)) {
       return 0;
     }
-    zx_value function = zxv_get(frame, zxv_number(0.0));
-    int lua = level_lua_function(function);
-    if (!lua && !level_library_function(function)) {
-      continue;
-    }
-    counted++;
-    if (counted == level) {
-      out->function = function;
-      out->line = lua ? zxv_as_number(zxv_get(frame, zxv_number(1.0))) : -1.0;
-      out->depth = depth;
-      out->lua = lua;
+    if (level_counts(frame, out) && ++counted == level) {
       return 1;
     }
+  }
+}
+
+/* Named local INDEX (from 1) of Lua level LEVEL as [name, value] in *LOCAL,
+ * replacing its value with VALUE when SET; *LOCAL is nothing when the level
+ * has no such local. Returns 0 past the outermost level. Frame depths count
+ * from the function reading them, so the walk and the reads stay here. */
+static int lua_level_local(double level, double index, int set, zx_value value,
+                           zx_value *local) {
+  double counted = -1.0;
+  LuaLevel found;
+  for (double depth = 0.0;; depth++) {
+    zx_value frame = zxv_frame_at(depth, undefined());
+    if (!is_kind(frame, T_ARRAY)) {
+      return 0;
+    }
+    if (!level_counts(frame, &found) || ++counted != level) {
+      continue;
+    }
+    *local = undefined();
+    if (found.lua && index >= 1) {
+      *local = zxv_frame_local(depth, index - 1, undefined());
+      if (set && is_kind(*local, T_ARRAY)) {
+        zxv_set_frame_local(depth, index - 1, value, undefined());
+      }
+    }
+    return 1;
   }
 }
 

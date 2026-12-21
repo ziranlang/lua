@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add the `debug` library as its own family over the engine's neutral frame
+  and function reflection, and `module` in the `package` family. Both match
+  LuaJIT 2.1 in their recorded cases (debug 32, environments and `module`
+  34) on the interpreter and native code. Stack levels and frame locals are
+  read in the same walk, so they never shift between helper frames.
+
 - Check bounded Lua array indices and hash common numeric keys without
   calling general math functions on each access.
 

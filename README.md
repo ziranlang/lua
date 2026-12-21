@@ -121,8 +121,27 @@ tested with `host.fopen`. Lua files found on `path` load through the base
 library's `loadfile`, so they need runtime chunk compilation. No loader
 implements the Lua 5.1 C module ABI: a C library found on `cpath` is a load
 error and `loadlib` returns nil, a message and `"absent"`. A guest keeps the
-preload searcher, empty paths and `seeall`. `module` arrives with the
-engine's frame reflection, which `levels.h` reads to count Lua stack levels.
+preload searcher, empty paths and `seeall`. `module` registers its table
+in the loaded table and the globals by its dotted name, reporting a name
+conflict at the caller, and replaces the calling Lua function's environment;
+called from a C function it is an error, as in LuaJIT.
+
+`levels.h` counts Lua stack levels over the engine's frame reflection
+(`zxv_frame_at`): level 0 is the library function asking, and a level is a
+Lua function, which the frontend marks with its environment capture, or a
+library function registered in the shared names table. The adapter's own
+entry frames and the C helpers a library function calls never count, so
+`pcall(getfenv, 1)` sees pcall as level 1, as LuaJIT does. Positions,
+environments and locals are read through the same walk.
+
+`debug` holds getinfo, traceback, getlocal, setlocal, getupvalue,
+setupvalue, getfenv, setfenv, getmetatable, setmetatable and getregistry,
+as LuaJIT 2.1 defines them. Function names come from the calling
+instruction in Lua, which ZX frames do not record, so getinfo leaves name
+and namewhat empty and tracebacks describe a function by where it was
+defined and a C function as `[C]: ?`, as Lua does for an unnamed call. The
+registry holds the package library's loaded and preload tables, so debug
+opens after package. Hooks and `debug.debug` are not provided yet.
 
 ## Number parsing
 

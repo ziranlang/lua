@@ -2,12 +2,12 @@
  * 2.1 defines it: require and its four searchers, package.loaded, preload,
  * path, cpath, config, searchpath, loadlib and seeall. Files are found
  * through the ziran/host C library natives. A runtime without them, such as
- * a guest, keeps the preload searcher, empty paths and seeall. The module
- * function stays with the engine until modules can reach the stack level
- * that called them. */
+ * a guest, keeps the preload searcher, empty paths and seeall. module finds
+ * the Lua function that called it through the engine's frame reflection
+ * (levels.h) and replaces that function's environment. */
 #include <stdint.h>
 #include <zx.h>
-#include "library.h"
+#include "levels.h"
 
 /* LuaJIT 2.1's defaults for an installation under /usr/local. */
 #define PACKAGE_PATH                                                                   \
@@ -533,6 +533,77 @@ static zx_value package_seeall(zx_value context, zx_value arguments) {
   return package_nothing();
 }
 
+/* luaL_findtable over the globals: each part of a dotted name is read raw
+ * and a missing part becomes a new table, stored with metamethods. Returns
+ * the table, or nothing when a part holds something that is not a table. */
+static zx_value package_find_table(zx_value table, zx_value name) {
+  char *text = package_bytes(name);
+  const char *part = text;
+  for (;;) {
+    const char *end = part;
+    while (*end && *end != '.') {
+      end++;
+    }
+    zx_value key = library_bytes(part, (size_t)(end - part));
+    zx_value child = zxv_table_get(table, key);
+    if (library_is_nil(child)) {
+      child = zxv_table_new(zxv_number(0.0), zxv_number(1.0));
+      package_set(table, key, child);
+    } else if (!is_kind(child, T_TABLE)) {
+      free(text);
+      return undefined();
+    }
+    table = child;
+    if (!*end) {
+      break;
+    }
+    part = end + 1;
+  }
+  free(text);
+  return table;
+}
+
+/* module(name, ...): LuaJIT's lj_cf_package_module. The loaded table keeps
+ * the module, which becomes the environment of the Lua function calling
+ * module, and each further argument is called with it. */
+static zx_value package_module(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value name = package_name(arguments, list, "module");
+  zx_value module = zxv_call3(package_index, package_loaded, name, undefined());
+  if (!is_kind(module, T_TABLE)) {
+    module = package_find_table(package_globals, name);
+    if (is_nothing(module)) {
+      PackageText message = {0};
+      package_append(&message, "name conflict for module '");
+      package_append_value(&message, name);
+      package_append(&message, "'");
+      return package_raise(&message, 0);
+    }
+    package_set(package_loaded, name, module);
+  }
+  if (library_is_nil(package_get(module, "_NAME"))) {
+    char *text = package_bytes(name);
+    size_t prefix = strlen(text);
+    while (prefix && text[prefix - 1] != '.') {
+      prefix--;
+    }
+    package_set(module, library_text("_M"), module);
+    package_set(module, library_text("_NAME"), name);
+    package_set(module, library_text("_PACKAGE"), library_bytes(text, prefix));
+    free(text);
+  }
+  LuaLevel caller;
+  if (!lua_level(1.0, &caller) || !caller.lua) {
+    return package_raise_text("'module' not called from a Lua function", 1);
+  }
+  lua_set_environment(caller.function, module);
+  for (unsigned i = 1; i < list.total; i++) {
+    package_invoke(library_argument(arguments, list, i), module);
+  }
+  return package_nothing();
+}
+
 /* Opening ------------------------------------------------------------------*/
 
 static const LuaLibraryEntry package_functions[] = {
@@ -643,6 +714,8 @@ static zx_value package_open(zx_value context, zx_value arguments) {
   library_register(environment, "package", package_table);
   zxv_table_set(environment, key_of(zxv_string("require")),
                 library_function("require", package_require));
+  zxv_table_set(environment, key_of(zxv_string("module")),
+                library_function("module", package_module));
   package_bound = 1;
   return package_table;
 }
