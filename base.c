@@ -1,6 +1,10 @@
-/* Lua base library functions owned by the ziran/lua adapter. tonumber
- * converts through the same exact strtod rules as arithmetic coercion.
- * Linked only into programs that can reach one of these globals. */
+/* The Lua base library: assert, getmetatable, ipairs, next, pairs, pcall,
+ * print, rawequal, rawget, rawset, select, setmetatable, tonumber,
+ * tostring, type, unpack and error. tonumber converts through the same exact
+ * strtod rules as arithmetic coercion. Linked only into programs that can
+ * reach one of these globals. error's position prefix, xpcall, getfenv, setfenv,
+ * collectgarbage, gcinfo, newproxy and the chunk loaders follow once the
+ * engine's reflection and loader builtins exist. */
 #include <stdint.h>
 #include <zx.h>
 #include "library.h"
@@ -129,20 +133,466 @@ static zx_value base_tonumber(zx_value context, zx_value arguments) {
   return base_unsigned(text, (int)base);
 }
 
+/* The other base functions ------------------------------------------------*/
+
+static zx_value base_environment, base_tostring_function, base_next_function;
+
+static int base_nil(zx_value value) {
+  return is_nothing(value) || is_kind(value, T_NULL);
+}
+
+/* luaL_checkany: any value, nil included, but not an absent argument. */
+static zx_value base_any(zx_value arguments, List list, unsigned index,
+                         const char *function) {
+  if (index >= list.total) {
+    return library_argument_error(index, function, "value expected");
+  }
+  return library_argument(arguments, list, index);
+}
+
+static zx_value base_table(zx_value arguments, List list, unsigned index,
+                           const char *function) {
+  zx_value value = library_argument(arguments, list, index);
+  if (!is_kind(value, T_TABLE)) {
+    return library_type_error(arguments, list, index, function, "table");
+  }
+  return value;
+}
+
+/* luaL_checkint: a number truncated as the C cast to int does. */
+static long long base_int(zx_value arguments, List list, unsigned index,
+                          const char *function) {
+  double number = library_check_number(arguments, list, index, function);
+  if (!(number > -2147483649.0 && number < 2147483648.0)) {
+    return -2147483647LL - 1;
+  }
+  return (long long)number;
+}
+
+static zx_value base_none(void) {
+  return zxv_pack(zxv_array_from(NULL, 0));
+}
+
+static zx_value base_values(zx_value a, zx_value b) {
+  zx_value items[2] = {a, b};
+  return zxv_pack(zxv_array_from(items, 2));
+}
+
+static zx_value base_tostring(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  return library_tostring(base_any(arguments, list, 0, "tostring"));
+}
+
+/* print calls the global tostring for each argument, as Lua 5.1 does, and
+ * writes the results separated by tabs as one line of bytes. */
+static zx_value base_print(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value tostring =
+      is_kind(base_environment, T_TABLE)
+          ? zxv_table_get(base_environment, key_of(zxv_string("tostring")))
+          : undefined();
+  int own = zxv_same(tostring, base_tostring_function);
+  zx_value line = library_text("");
+  for (unsigned i = 0; i < list.total; i++) {
+    zx_value value = library_argument(arguments, list, i);
+    zx_value text;
+    if (own) {
+      text = library_tostring(value);
+    } else {
+      zx_value items[3] = {tostring, library_text(""), value};
+      text = zxv_call(zx_import("./lua.c", "call"), zxv_array_from(items, 3));
+      if (is_kind(text, T_NUMBER)) {
+        char digits[40];
+        format_number(zxv_as_number(text), digits);
+        text = library_text(digits);
+      } else if (!is_kind(text, T_STRING)) {
+        return fail("'tostring' must return a string to 'print'", "", "", "");
+      }
+    }
+    if (i) {
+      line = zxv_concat(line, library_text("\t"));
+    }
+    line = zxv_concat(line, zxv_as_bytes(text));
+  }
+  zxv_print(zxv_as_literal_bytes(line));
+  return base_none();
+}
+
+static zx_value base_type(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value value = base_any(arguments, list, 0, "type");
+  if (is_kind(value, T_USERDATA)) {
+    char name[64];
+    copy_chars(zxv_userdata_class(value), name, sizeof name);
+    return library_text(strcmp(name, "thread") ? "userdata" : "thread");
+  }
+  char kind[64];
+  const char *name = type_name(value, kind);
+  return library_text(strcmp(name, "value") ? name : "userdata");
+}
+
+static zx_value base_rawget(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value table = base_table(arguments, list, 0, "rawget");
+  zx_value key = base_any(arguments, list, 1, "rawget");
+  return zxv_table_get(table, key_of(key));
+}
+
+static zx_value base_rawset(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value table = base_table(arguments, list, 0, "rawset");
+  zx_value key = base_any(arguments, list, 1, "rawset");
+  zx_value value = base_any(arguments, list, 2, "rawset");
+  if (base_nil(key)) {
+    return fail("table index is nil", "", "", "");
+  }
+  if (is_kind(key, T_NUMBER) && zxv_as_number(key) != zxv_as_number(key)) {
+    return fail("table index is NaN", "", "", "");
+  }
+  zxv_table_set(table, key_of(key), value);
+  return table;
+}
+
+/* Primitive equality: nil equals nil, numbers and strings by value, other
+ * values by identity; no __eq. */
+static zx_value base_rawequal(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value a = base_any(arguments, list, 0, "rawequal");
+  zx_value b = base_any(arguments, list, 1, "rawequal");
+  if (base_nil(a) || base_nil(b)) {
+    return zxv_boolean(base_nil(a) && base_nil(b));
+  }
+  if (is_kind(a, T_STRING) && is_kind(b, T_STRING)) {
+    return zxv_boolean(zxv_same(zxv_as_bytes(a), zxv_as_bytes(b)));
+  }
+  return zxv_boolean(zxv_same(a, b));
+}
+
+static zx_value base_getmetatable(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value metatable = zxv_value_meta(base_any(arguments, list, 0, "getmetatable"));
+  if (!is_kind(metatable, T_TABLE)) {
+    return undefined();
+  }
+  zx_value guard = zxv_table_get(metatable, key_of(zxv_string("__metatable")));
+  return base_nil(guard) ? metatable : guard;
+}
+
+static zx_value base_setmetatable(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value metatable = library_argument(arguments, list, 1);
+  zx_value table = base_table(arguments, list, 0, "setmetatable");
+  if (!base_nil(metatable) && !is_kind(metatable, T_TABLE)) {
+    return library_argument_error(1, "setmetatable", "nil or table expected");
+  }
+  zx_value old = zxv_table_meta(table);
+  if (is_kind(old, T_TABLE) &&
+      !base_nil(zxv_table_get(old, key_of(zxv_string("__metatable"))))) {
+    return fail("cannot change a protected metatable", "", "", "");
+  }
+  zxv_table_set_meta(table, base_nil(metatable) ? undefined() : metatable);
+  return table;
+}
+
+static zx_value base_next(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value table = base_table(arguments, list, 0, "next");
+  zx_value key = library_argument(arguments, list, 1);
+  zx_value entry = zxv_table_entry(table, base_nil(key) ? undefined() : key_of(key));
+  if (is_nothing(entry)) {
+    return undefined();
+  }
+  return base_values(zxv_get(entry, zxv_number(0.0)), zxv_get(entry, zxv_number(1.0)));
+}
+
+static zx_value base_pairs(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value table = base_table(arguments, list, 0, "pairs");
+  zx_value items[3] = {base_next_function, table, undefined()};
+  return zxv_pack(zxv_array_from(items, 3));
+}
+
+static zx_value ipairs_step(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value table = base_table(arguments, list, 0, "ipairs");
+  double index = (double)base_int(arguments, list, 1, "ipairs") + 1;
+  zx_value value = zxv_table_get(table, zxv_number(index));
+  if (base_nil(value)) {
+    return base_none();
+  }
+  return base_values(zxv_number(index), value);
+}
+
+static zx_value base_ipairs_step;
+
+static zx_value base_ipairs(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value table = base_table(arguments, list, 0, "ipairs");
+  zx_value items[3] = {base_ipairs_step, table, zxv_number(0.0)};
+  return zxv_pack(zxv_array_from(items, 3));
+}
+
+/* select(n, ...): '#' as the first character counts the values; a negative
+ * index counts from the end; Lua 5.1 clips a large one to the end. */
+static zx_value base_select(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  long long n = (long long)list.total;
+  zx_value which = library_argument(arguments, list, 0);
+  if (is_kind(which, T_STRING) && zxv_length(which) >= 1.0 &&
+      zxv_char_code(zxv_as_bytes(which), 0.0) == '#') {
+    return zxv_number((double)(n - 1));
+  }
+  long long i = base_int(arguments, list, 0, "select");
+  if (i < 0) {
+    i = n + i;
+  } else if (i > n) {
+    i = n;
+  }
+  if (i < 1) {
+    return library_argument_error(0, "select", "index out of range");
+  }
+  unsigned count = (unsigned)(n - i);
+  zx_value *items = malloc((count ? count : 1) * sizeof *items);
+  if (!items) {
+    return fail("not enough memory", "", "", "");
+  }
+  for (unsigned k = 0; k < count; k++) {
+    items[k] = library_argument(arguments, list, (unsigned)i + k);
+  }
+  zx_value result = zxv_pack(zxv_array_from(items, count));
+  free(items);
+  return result;
+}
+
+/* unpack(t [, i [, j]]): raw reads, at most what Lua 5.1's C stack allows. */
+static zx_value base_unpack(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value table = base_table(arguments, list, 0, "unpack");
+  long long first = base_nil(library_argument(arguments, list, 1))
+                        ? 1
+                        : base_int(arguments, list, 1, "unpack");
+  long long last = base_nil(library_argument(arguments, list, 2))
+                       ? (long long)zxv_table_length(table)
+                       : base_int(arguments, list, 2, "unpack");
+  if (first > last) {
+    return base_none();
+  }
+  long long count = last - first + 1;
+  if (count <= 0 || count + (long long)list.total > 8000) {
+    return fail("too many results to unpack", "", "", "");
+  }
+  zx_value *items = malloc((size_t)count * sizeof *items);
+  if (!items) {
+    return fail("not enough memory", "", "", "");
+  }
+  for (long long k = 0; k < count; k++) {
+    items[k] = zxv_table_get(table, zxv_number((double)(first + k)));
+  }
+  zx_value result = zxv_pack(zxv_array_from(items, (unsigned)count));
+  free(items);
+  return result;
+}
+
+static int base_truth(zx_value value) {
+  return !(base_nil(value) || (is_kind(value, T_BOOLEAN) && !zxv_truth(value)));
+}
+
+/* assert(v [, message]): all arguments when v is true; otherwise raises the
+ * message value, or "assertion failed!". */
+static zx_value base_assert(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value value = base_any(arguments, list, 0, "assert");
+  if (!base_truth(value)) {
+    if (list.total > 1) {
+      zxv_throw(library_argument(arguments, list, 1));
+      return undefined();
+    }
+    return fail("assertion failed!", "", "", "");
+  }
+  /* Every argument comes back as the results, a trailing pack expanded. */
+  zx_value *items = malloc(list.total * sizeof *items);
+  if (!items) {
+    return fail("not enough memory", "", "", "");
+  }
+  for (unsigned i = 0; i < list.total; i++) {
+    items[i] = library_argument(arguments, list, i);
+  }
+  zx_value result = zxv_pack(zxv_array_from(items, list.total));
+  free(items);
+  return result;
+}
+
+/* error(message [, level]): raises the message. Lua prefixes a string
+ * message with the position of the function at LEVEL (1 by default; 0 for
+ * none); that prefix needs the engine's frame builtin, so this raises the
+ * message as given until it exists. */
+static zx_value base_error(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  if (!base_nil(library_argument(arguments, list, 1))) {
+    base_int(arguments, list, 1, "error");
+  }
+  zxv_throw(library_argument(arguments, list, 0));
+  return undefined();
+}
+
+/* The protected body: calls the function with the remaining values and
+ * keeps every result. */
+static zx_value pcall_body(zx_value state, zx_value arguments) {
+  (void)arguments;
+  return zxv_call(zx_import("./lua.c", "call_keep"), state);
+}
+
+/* pcall(f, ...): true and every result, or false and the raised value. */
+static zx_value base_pcall(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value function = base_any(arguments, list, 0, "pcall");
+  zx_value *items = malloc((list.total + 1) * sizeof *items);
+  if (!items) {
+    return fail("not enough memory", "", "", "");
+  }
+  items[0] = function;
+  items[1] = library_text("");
+  for (unsigned i = 1; i < list.total; i++) {
+    items[i + 1] = library_argument(arguments, list, i);
+  }
+  zx_value state = zxv_array_from(items, list.total + 1);
+  free(items);
+  zx_value outcome = zxv_protect(zxv_bind(pcall_body, state));
+  zx_value ok = zxv_get(outcome, zxv_number(0.0));
+  zx_value result = zxv_get(outcome, zxv_number(1.0));
+  if (!zxv_truth(ok)) {
+    return base_values(zxv_boolean(0), result);
+  }
+  if (!(is_kind(result, T_ARRAY) && zxv_is_pack(result))) {
+    return base_values(zxv_boolean(1), result);
+  }
+  unsigned count = (unsigned)zxv_length(result);
+  zx_value *values = malloc((count + 1) * sizeof *values);
+  if (!values) {
+    return fail("not enough memory", "", "", "");
+  }
+  values[0] = zxv_boolean(1);
+  for (unsigned i = 0; i < count; i++) {
+    values[i + 1] = zxv_get(result, zxv_number((double)i));
+  }
+  zx_value packed = zxv_pack(zxv_array_from(values, count + 1));
+  free(values);
+  return packed;
+}
+
+static const LuaLibraryEntry base_functions[] = {
+    {"assert", base_assert},
+    {"error", base_error},
+    {"getmetatable", base_getmetatable},
+    {"ipairs", base_ipairs},
+    {"pairs", base_pairs},
+    {"pcall", base_pcall},
+    {"print", base_print},
+    {"rawequal", base_rawequal},
+    {"rawget", base_rawget},
+    {"rawset", base_rawset},
+    {"select", base_select},
+    {"setmetatable", base_setmetatable},
+    {"tonumber", base_tonumber},
+    {"type", base_type},
+    {"unpack", base_unpack},
+};
+
 static int base_bound;
 
+/* The bound functions, made once and kept in one table by name: the
+ * globals, other families and other modules all see the same values, so
+ * print can tell whether tostring was replaced. (Guest C keeps engine
+ * values in scalar statics and tables, never in static arrays.) */
+static zx_value base_function_table;
+
+static void base_make_functions(void) {
+  if (is_kind(base_function_table, T_TABLE)) {
+    return;
+  }
+  zx_value table = zxv_table_new(zxv_number(0.0), zxv_number(32.0));
+  base_next_function = library_function("next", base_next);
+  base_tostring_function = library_function("tostring", base_tostring);
+  base_ipairs_step = zxv_bind(ipairs_step, undefined());
+  zxv_table_set(table, key_of(zxv_string("next")), base_next_function);
+  zxv_table_set(table, key_of(zxv_string("tostring")), base_tostring_function);
+  for (unsigned i = 0; i < sizeof base_functions / sizeof base_functions[0]; i++) {
+    zxv_table_set(table, key_of(zxv_string(base_functions[i].name)),
+                  library_function(base_functions[i].name, base_functions[i].function));
+  }
+  base_function_table = table;
+}
+
+static zx_value base_function(const char *name) {
+  base_make_functions();
+  return zxv_table_get(base_function_table, key_of(zxv_string(name)));
+}
+
+static void base_bind(zx_value environment) {
+  base_make_functions();
+  base_environment = environment;
+  zxv_table_set(environment, key_of(zxv_string("next")), base_next_function);
+  zxv_table_set(environment, key_of(zxv_string("tostring")), base_tostring_function);
+  for (unsigned i = 0; i < sizeof base_functions / sizeof base_functions[0]; i++) {
+    zxv_table_set(environment, key_of(zxv_string(base_functions[i].name)),
+                  base_function(base_functions[i].name));
+  }
+  base_bound = 1;
+}
+
+/* Binds the base functions into the globals, as the standard library open
+ * does. next and tostring are shared with pairs and print. */
 static zx_value base_open(zx_value context, zx_value arguments) {
   (void)context;
   zx_value environment = library_opening(arguments, base_bound);
   if (is_nothing(environment)) {
     return undefined();
   }
-  zxv_table_set(environment, key_of(zxv_string("tonumber")),
-                library_function("tonumber", base_tonumber));
-  base_bound = 1;
+  base_bind(environment);
   return environment;
+}
+
+/* The state's global table: created on the first call with _G naming
+ * itself and the base functions bound, then the same table every time.
+ * The chunk prologue starts from it before opening the other families. */
+static zx_value base_globals;
+
+static zx_value base_globals_entry(zx_value context, zx_value arguments) {
+  (void)context;
+  (void)arguments;
+  if (!is_kind(base_globals, T_TABLE)) {
+    base_globals = zxv_table_new(zxv_number(0.0), zxv_number(64.0));
+    zxv_table_set(base_globals, key_of(zxv_string("_G")), base_globals);
+    if (!base_bound) {
+      base_bind(base_globals);
+    }
+  }
+  return base_globals;
 }
 
 static void zx_module_init(void) {
   zxv_export("open", zxv_bind(base_open, undefined()));
+  zxv_export("globals", zxv_bind(base_globals_entry, undefined()));
+  /* Stable entries for host modules that work on Lua values. */
+  zxv_export("rawset", base_function("rawset"));
+  zxv_export("tonumber", base_function("tonumber"));
+  base_make_functions();
+  zxv_export("tostring", base_tostring_function);
 }

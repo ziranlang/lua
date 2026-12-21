@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add the base library as its own family with a `globals()` bootstrap and
+  stable `rawset`, `tonumber` and `tostring` exports for host modules, and
+  the table library with Lua 5.1's quicksort. `assert` returns its
+  arguments as results.
+
 - Store Lua tables, metatables, result packs and tail requests in ordinary
   module-owned arrays; compile their operations into each ZX01 image.
 

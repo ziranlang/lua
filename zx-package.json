@@ -32,6 +32,10 @@
     "state": {
       "source": "state.c",
       "kind": "library"
+    },
+    "table": {
+      "source": "table.c",
+      "kind": "library"
     }
   },
   "assets": [

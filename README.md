@@ -71,6 +71,25 @@ for end of file, and a negative, NaN, infinite or out-of-range count reads
 to the end, where LuaJIT fails with "not enough memory". `setvbuf` sizes
 and `seek` offsets take the same C conversion. A guest has no `io` library.
 
+`base` holds the base library: assert, error, getmetatable, ipairs, next,
+pairs, pcall, print, rawequal, rawget, rawset, select, setmetatable,
+tonumber, tostring, type and unpack. `globals()` returns the state's global
+table, made on first use with `_G` naming itself and these functions bound;
+the chunk prologue starts from it. The functions are made once, so the
+globals and the module's `rawset`, `tonumber` and `tostring` exports are the
+same values, and `print` calls the global `tostring` only when a program
+replaced it. Raw reads and writes never run metamethods. `error` raises its
+message as given; the position prefix for levels above zero follows the
+engine's frame builtins, as do `xpcall`, `getfenv` and `setfenv`.
+
+`table` is Lua 5.1's table library with raw reads and writes: concat,
+insert, remove, sort, maxn and the compatibility entries foreach,
+foreachi, getn and setn, plus Ziran's `array` and `torecord`, which hand Lua
+values to typed ZX parameters. `sort` is Lua 5.1's own quicksort, so equal
+elements end in the same order and an inconsistent order function raises
+"invalid order function for sorting" exactly where Lua does; numbers sorted
+without an order function take the same algorithm over a plain array.
+
 `string` works on byte strings and gives every string the metatable whose
 `__index` is the `string` table, so a program links it whenever it can call
 a string method. Patterns run on the shared `ziran/text` matcher. A search

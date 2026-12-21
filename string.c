@@ -323,62 +323,7 @@ static zx_value string_char(zx_value context, zx_value arguments) {
   return result;
 }
 
-/* tostring -----------------------------------------------------------------*/
-
-/* The text %s gives a value: a string's bytes, a number's %.14g text, the
- * result of a __tostring metamethod (a string, or a number as LuaJIT also
- * takes), or the type and identity as tostring shows them. */
 static zx_value string_call;
-
-static zx_value string_text(zx_value value) {
-  char text[96];
-  if (is_kind(value, T_STRING)) {
-    return zxv_as_bytes(value);
-  }
-  zx_value meta = zxv_value_meta(value);
-  if (is_kind(meta, T_TABLE)) {
-    zx_value handler = zxv_table_get(meta, key_of(zxv_string("__tostring")));
-    if (!is_nothing(handler) && !is_kind(handler, T_NULL)) {
-      zx_value items[3] = {handler, library_text(""), value};
-      zx_value result = zxv_call(string_call, zxv_array_from(items, 3));
-      if (is_kind(result, T_NUMBER)) {
-        format_number(zxv_as_number(result), text);
-        return library_text(text);
-      }
-      if (!is_kind(result, T_STRING)) {
-        return fail("'__tostring' must return a string", "", "", "");
-      }
-      return zxv_as_bytes(result);
-    }
-  }
-  switch (type_of(value)) {
-  case T_VOID:
-  case T_NULL:
-    return library_text("nil");
-  case T_BOOLEAN:
-    return library_text(zxv_truth(value) ? "true" : "false");
-  case T_NUMBER:
-    format_number(zxv_as_number(value), text);
-    return library_text(text);
-  default: {
-    char kind[64];
-    unsigned at = library_write(text, 0, sizeof text, type_name(value, kind));
-    at = library_write(text, at, sizeof text, ": 0x");
-    uint64_t address = (uint64_t)zxv_value_id(value) << 4;
-    char digits[17];
-    int count = 0;
-    do {
-      digits[count++] = "0123456789abcdef"[address & 15u];
-      address >>= 4;
-    } while (address);
-    while (count && at < sizeof text - 1) {
-      text[at++] = digits[--count];
-    }
-    text[at] = 0;
-    return library_text(text);
-  }
-  }
-}
 
 /* format ---------------------------------------------------------------------*/
 
@@ -784,7 +729,7 @@ static zx_value string_format(zx_value context, zx_value arguments) {
       break;
     }
     case 's': {
-      zx_value text = string_text(library_argument(arguments, list, argument++));
+      zx_value text = library_tostring(library_argument(arguments, list, argument++));
       unsigned value_length;
       char *value = string_copy(text, &value_length);
       if (spec.width == 0 && spec.precision < 0 && !spec.left && !spec.plus &&
@@ -1041,7 +986,7 @@ static void gsub_value(Buffer *out, zx_value value, const char *s, const char *e
     fail("invalid replacement value (a ", type_name(value, kind), ")", "");
     return;
   }
-  zx_value text = string_text(value);
+  zx_value text = library_tostring(value);
   unsigned length;
   char *data = string_copy(text, &length);
   buffer_add(out, data, length);
