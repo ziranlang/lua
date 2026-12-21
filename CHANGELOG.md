@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Share one names table per state across the library families, so an
+  argument error and a stack level recognize a library function whichever
+  family bound it.
+
 - Read in-bounds byte ranges directly and reuse short text conversions.
   Search literals with the bulk string operation and reuse byte membership
   for a single bracket class. Treat zero and empty strings as true when

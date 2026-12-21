@@ -33,12 +33,30 @@ static unsigned library_write(char *out, unsigned at, unsigned capacity,
   return at;
 }
 
-/* The library functions this module bound, keyed by function, with their
+/* The library functions every family bound, keyed by function, with their
  * names. An argument error names and numbers its argument by the latest
  * call site (the ziran/lua site entry) when that site called one of them
  * under the same name, and names the function '?' when the site gives it no
  * name or did not call it, as Lua does. */
 static zx_value library_names;
+
+/* The names table shared by every family of the state: a closure's name
+ * for argument errors and for telling library functions (C levels) from
+ * adapter frames. state.c exports an empty cell; the first family to need
+ * the table creates it in slot zero, and each family caches it. */
+static zx_value library_shared_names(void) {
+  if (!is_kind(library_names, T_TABLE)) {
+    zx_value cell = zx_import("./state.c", "names");
+    zx_value table =
+        zxv_length(cell) >= 1.0 ? zxv_get(cell, zxv_number(0.0)) : undefined();
+    if (!is_kind(table, T_TABLE)) {
+      table = zxv_table_new(zxv_number(0.0), zxv_number(64.0));
+      zxv_append(cell, table);
+    }
+    library_names = table;
+  }
+  return library_names;
+}
 
 /* "bad argument #2 to 'name' (message)", the shape of every library
  * argument error, worded for the call site as luaL_argerror does. */
@@ -46,7 +64,7 @@ static zx_value library_argument_error(unsigned index, const char *function,
                                        const char *message) {
   zx_value label = zxv_string("?");
   int method = 0;
-  if (is_kind(library_names, T_TABLE)) {
+  if (is_kind(library_shared_names(), T_TABLE)) {
     zx_value site = zxv_call1(zx_import("./lua.c", "site"), undefined());
     zx_value callee = zxv_get(site, zxv_number(0.0));
     zx_value own = is_kind(callee, T_FUNCTION) ? zxv_table_get(library_names, callee)
@@ -185,11 +203,8 @@ static zx_value library_tostring(zx_value value) {
 static zx_value library_function(const char *name,
                                  zx_value (*function)(zx_value context,
                                                       zx_value arguments)) {
-  if (!is_kind(library_names, T_TABLE)) {
-    library_names = zxv_table_new(zxv_number(0.0), zxv_number(16.0));
-  }
   zx_value bound = zxv_bind(function, undefined());
-  zxv_table_set(library_names, bound, zxv_string(name));
+  zxv_table_set(library_shared_names(), bound, zxv_string(name));
   return bound;
 }
 

@@ -6,8 +6,8 @@
  * which Lua sees as a C function. The adapter's entry frames and the C
  * helpers a library function calls are not levels: the engine reports every
  * frame and this header decides. Library functions are the values every
- * family registers in library_names (library.h), which must be shared by the
- * families of a state for a C level to be recognized across families. */
+ * family registers in the state's shared names table (library.h), so a C
+ * level is recognized whichever family bound it. */
 #ifndef ZIRAN_LUA_LEVELS_H
 #define ZIRAN_LUA_LEVELS_H
 #include "library.h"
@@ -24,8 +24,7 @@ static int level_lua_function(zx_value function) {
 }
 
 static int level_library_function(zx_value function) {
-  return is_kind(library_names, T_TABLE) &&
-         is_kind(zxv_table_get(library_names, function), T_STRING);
+  return is_kind(zxv_table_get(library_shared_names(), function), T_STRING);
 }
 
 /* The function at Lua level LEVEL from the library function calling this,
