@@ -1,9 +1,8 @@
 /* Lua language semantics as portable entries over the neutral value
  * machinery: the compiler lowers every Lua operation to a call into this
  * module, so the instruction set carries no Lua-specific instructions.
- * Engine primitives (zxv_table_*, packs, byte strings, metatable storage,
- * tail requests and call inspection) supply raw value access; everything
- * language-shaped lives here. */
+ * Tables, result packs, metatables and tail requests are ordinary module
+ * data owned by storage.h; the runner has no Lua value representation. */
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -341,6 +340,7 @@ static zx_value call_entry(zx_value mode, zx_value arguments) {
       }
     }
   }
+  result = lua_finish_call(result);
   return keep || !is_kind(result, T_ARRAY) ? result : first(result);
 }
 
@@ -1448,6 +1448,10 @@ static zx_value math_open(zx_value context, zx_value arguments) {
   return table;
 }
 
+static zx_value pack_entry(zx_value values) {
+  return zxv_pack(values);
+}
+
 static void zx_module_init(void) {
   zxv_export("for_number", zxv_callback(for_number));
   zxv_export("index", zxv_callback(index_entry));
@@ -1472,4 +1476,5 @@ static void zx_module_init(void) {
   zxv_export("method_fixed", zxv_callback(method_fixed));
   zxv_export("site", zxv_callback(site_entry));
   zxv_export("values_fixed", zxv_callback(values_fixed));
+  zxv_export("pack", zxv_callback(pack_entry));
 }

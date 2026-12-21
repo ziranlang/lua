@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Store Lua tables, metatables, result packs and tail requests in ordinary
+  module-owned arrays; compile their operations into each ZX01 image.
+
 - Compare numbers and strings using their raw value tags. Check for Lua
   table and userdata equality handlers only when distinct values can use them.
 - Move the `string` library into its own family over neutral byte-string

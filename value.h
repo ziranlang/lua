@@ -26,14 +26,16 @@ enum {
   T_PROMISE = 11
 };
 
+#include "storage.h"
+
 /* The helpers cross a full image-function protocol per call (argument
  * packing, polling, boxing), which dominates compiled self-time: the game
  * passes through them ~76M times per run. Each expands to one value
  * intrinsic per expansion; every call site passes side-effect-free values. */
-#define type_of(value) ((int)zxv_value_type(value))
+#define type_of(value) lua_value_type(value)
 #define undefined() zxv_undefined()
 #define is_nothing(value) (zxv_value_type(value) == T_VOID)
-#define is_kind(value, type) ((int)zxv_value_type(value) == (type))
+#define is_kind(value, type) (lua_value_type(value) == (type))
 
 /* Throws a message assembled from up to four parts, skipping empty ones. */
 static zx_value fail(const char *head, const char *body, const char *mid,
@@ -72,7 +74,8 @@ static unsigned copy_chars(zx_value text, char *out, unsigned capacity) {
 }
 
 /* Appends text and returns the write position, truncating at the capacity. */
-static unsigned text_append(char *out, unsigned at, unsigned capacity, const char *text) {
+static unsigned text_append(char *out, unsigned at, unsigned capacity,
+                            const char *text) {
   for (unsigned i = 0; text[i] && at < capacity - 1; i++) {
     out[at++] = text[i];
   }
@@ -85,8 +88,8 @@ static unsigned text_append(char *out, unsigned at, unsigned capacity, const cha
  * gives the function, or nil to keep FUNCTION. A method call counts self as
  * argument 0, so the arguments after it number from 1 and a bad self reads
  * "calling 'name' on bad self". */
-static zx_value argument_error(unsigned index, const char *function, const char *message,
-                               zx_value label, int method) {
+static zx_value argument_error(unsigned index, const char *function,
+                               const char *message, zx_value label, int method) {
   char name[128];
   if (is_kind(label, T_STRING)) {
     copy_chars(label, name, sizeof name);

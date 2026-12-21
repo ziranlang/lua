@@ -2,7 +2,7 @@
   "format": 1,
   "name": "ziran/lua",
   "license": "BSD-3-Clause",
-  "description": "Lua language semantics for ZX programs: numeric coercions and standard library entries.",
+  "description": "Lua language semantics and standard libraries compiled into neutral ZX01 programs.",
   "dependencies": {},
   "entries": {
     "lua": {
@@ -28,9 +28,18 @@
     "string": {
       "source": "string.c",
       "kind": "library"
+    },
+    "state": {
+      "source": "state.c",
+      "kind": "library"
     }
   },
   "assets": [
     "LICENSE"
-  ]
+  ],
+  "hosts": {
+    "include": [
+      "native.h"
+    ]
+  }
 }

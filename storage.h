@@ -1,0 +1,438 @@
+/* Lua's storage model is module data. The engine sees only ordinary arrays,
+ * strings and calls; it never recognizes these brands or selects these rules. */
+#ifndef ZIRAN_LUA_STORAGE_H
+#define ZIRAN_LUA_STORAGE_H
+#include <string.h>
+
+enum { LUA_STORAGE_BRAND = 1515736149, LUA_STORAGE_TABLE = 1 };
+
+static zx_value lua_slot(zx_value value, unsigned index) {
+  return zxv_get(value, zxv_number((double)index));
+}
+
+static void lua_store(zx_value value, unsigned index, zx_value item) {
+  zxv_set(value, zxv_number((double)index), item);
+}
+
+static int lua_is_table(zx_value value) {
+  return (int)zxv_value_type(value) == T_ARRAY && zxv_length(value) == 5.0 &&
+         zxv_same(lua_slot(value, 0), zxv_number(LUA_STORAGE_BRAND));
+}
+
+static int lua_value_type(zx_value value) {
+  return lua_is_table(value) ? T_TABLE : (int)zxv_value_type(value);
+}
+
+/* The hash spans retain deleted keys so next can advance after deletion. */
+static unsigned lua_key_hash(zx_value key) {
+  int type = (int)zxv_value_type(key);
+  if (type == T_NUMBER || type == T_BOOLEAN) {
+    double number = zxv_as_number(key);
+    if (!isfinite(number)) {
+      return 0;
+    }
+    double whole = floor(fabs(number));
+    return (unsigned)fmod(whole, 4294967296.0);
+  }
+  if (type == T_STRING) {
+    unsigned hash = 2166136261u;
+    unsigned length = (unsigned)zxv_length(key);
+    for (unsigned i = 0; i < length; i++) {
+      hash = (hash ^ (unsigned)zxv_char_code(key, (double)i)) * 16777619u;
+    }
+    return hash;
+  }
+  return (unsigned)fmod(zxv_value_id(key), 4294967296.0);
+}
+
+static int lua_absent(zx_value value) {
+  int type = (int)zxv_value_type(value);
+  return type == T_VOID || type == T_NULL;
+}
+
+static zx_value lua_table_new(zx_value array_hint, zx_value record_hint) {
+  double n = zxv_as_number(array_hint), h = zxv_as_number(record_hint);
+  if (!(n >= 0.0 && n <= 1000000.0 && h >= 0.0 && h <= 1000000.0)) {
+    zxv_throw(zxv_string("table size overflow"));
+  }
+  zx_value dense = zxv_array(), keys = zxv_array(), values = zxv_array();
+  if (n > 0.0) {
+    lua_store(dense, (unsigned)n - 1, zxv_undefined());
+  }
+  unsigned capacity = 4;
+  while ((double)(capacity / 2) < h) {
+    capacity *= 2;
+  }
+  lua_store(keys, capacity - 1, zxv_undefined());
+  lua_store(values, capacity - 1, zxv_undefined());
+  zx_value fields[5] = {zxv_number(LUA_STORAGE_BRAND), dense, keys, values,
+                        zxv_undefined()};
+  return zxv_array_from(fields, 5);
+}
+
+static unsigned lua_hash_slot(zx_value keys, zx_value key) {
+  unsigned capacity = (unsigned)zxv_length(keys);
+  unsigned slot = lua_key_hash(key) & (capacity - 1);
+  for (unsigned count = 0; count < capacity; count++) {
+    zx_value found = lua_slot(keys, slot);
+    if (lua_absent(found) || zxv_same(found, key)) {
+      return slot;
+    }
+    slot = (slot + 1) & (capacity - 1);
+  }
+  return capacity;
+}
+
+static zx_value lua_table_get(zx_value table, zx_value key) {
+  if (!lua_is_table(table) || lua_absent(key)) {
+    return zxv_undefined();
+  }
+  zx_value dense = lua_slot(table, 1);
+  if ((int)zxv_value_type(key) == T_NUMBER) {
+    double index = zxv_as_number(key);
+    if (index >= 1.0 && index <= zxv_length(dense) && floor(index) == index) {
+      return lua_slot(dense, (unsigned)index - 1);
+    }
+  }
+  zx_value keys = lua_slot(table, 2);
+  unsigned slot = lua_hash_slot(keys, key);
+  return slot < (unsigned)zxv_length(keys) ? lua_slot(lua_slot(table, 3), slot)
+                                           : zxv_undefined();
+}
+
+static void lua_hash_grow(zx_value table) {
+  zx_value old_keys = lua_slot(table, 2), old_values = lua_slot(table, 3);
+  unsigned capacity = (unsigned)zxv_length(old_keys);
+  zx_value keys = zxv_array(), values = zxv_array();
+  lua_store(keys, capacity * 2 - 1, zxv_undefined());
+  lua_store(values, capacity * 2 - 1, zxv_undefined());
+  for (unsigned i = 0; i < capacity; i++) {
+    zx_value key = lua_slot(old_keys, i);
+    if (!lua_absent(key)) {
+      unsigned slot = lua_hash_slot(keys, key);
+      lua_store(keys, slot, key);
+      lua_store(values, slot, lua_slot(old_values, i));
+    }
+  }
+  lua_store(table, 2, keys);
+  lua_store(table, 3, values);
+}
+
+static void lua_table_set(zx_value table, zx_value key, zx_value value) {
+  if (!lua_is_table(table)) {
+    zxv_throw(zxv_string("table expected"));
+  }
+  if (lua_absent(key)) {
+    zxv_throw(zxv_string("table index is nil"));
+  }
+  int type = (int)zxv_value_type(key);
+  double index = type == T_NUMBER ? zxv_as_number(key) : -1.0;
+  if (type == T_NUMBER && isnan(index)) {
+    zxv_throw(zxv_string("table index is NaN"));
+  }
+  if (lua_absent(value)) {
+    value = zxv_undefined();
+  }
+  zx_value dense = lua_slot(table, 1);
+  double size = zxv_length(dense);
+  if (index >= 1.0 && index <= 1000000.0 && floor(index) == index &&
+      (index <= size || (index == size + 1.0 && !lua_absent(value)))) {
+    lua_store(dense, (unsigned)index - 1, value);
+    /* A key may have been sparse before the dense span reached it. */
+    zx_value keys = lua_slot(table, 2);
+    unsigned slot = lua_hash_slot(keys, key);
+    if (slot < (unsigned)zxv_length(keys) && !lua_absent(lua_slot(keys, slot))) {
+      lua_store(lua_slot(table, 3), slot, zxv_undefined());
+    }
+    return;
+  }
+  for (;;) {
+    zx_value keys = lua_slot(table, 2);
+    unsigned slot = lua_hash_slot(keys, key);
+    if (slot < (unsigned)zxv_length(keys)) {
+      if (!lua_absent(value) || !lua_absent(lua_slot(keys, slot))) {
+        lua_store(keys, slot, key);
+        lua_store(lua_slot(table, 3), slot, value);
+      }
+      return;
+    }
+    lua_hash_grow(table);
+  }
+}
+
+static double lua_table_length(zx_value table) {
+  unsigned high = (unsigned)zxv_length(lua_slot(table, 1)), low = 0;
+  if (high && lua_absent(lua_table_get(table, zxv_number((double)high)))) {
+    while (high - low > 1) {
+      unsigned middle = low + (high - low) / 2;
+      if (lua_absent(lua_table_get(table, zxv_number((double)middle)))) {
+        high = middle;
+      } else {
+        low = middle;
+      }
+    }
+    return (double)low;
+  }
+  low = high;
+  high = high ? high * 2 : 1;
+  while (!lua_absent(lua_table_get(table, zxv_number((double)high)))) {
+    low = high;
+    if (high > 1073741823u) {
+      return (double)low;
+    }
+    high *= 2;
+  }
+  while (high - low > 1) {
+    unsigned middle = low + (high - low) / 2;
+    if (lua_absent(lua_table_get(table, zxv_number((double)middle)))) {
+      high = middle;
+    } else {
+      low = middle;
+    }
+  }
+  return (double)low;
+}
+
+static zx_value lua_table_entry(zx_value table, zx_value key) {
+  zx_value dense = lua_slot(table, 1), keys = lua_slot(table, 2);
+  unsigned length = (unsigned)zxv_length(dense), capacity = (unsigned)zxv_length(keys);
+  unsigned at = 0;
+  if (!lua_absent(key)) {
+    int found = 0;
+    if ((int)zxv_value_type(key) == T_NUMBER) {
+      double index = zxv_as_number(key);
+      if (index >= 1.0 && index <= (double)length && floor(index) == index) {
+        at = (unsigned)index;
+        found = 1;
+      }
+    }
+    if (!found) {
+      unsigned slot = lua_hash_slot(keys, key);
+      if (slot >= capacity || lua_absent(lua_slot(keys, slot))) {
+        zxv_throw(zxv_string("invalid key to 'next'"));
+      }
+      at = length + slot + 1;
+    }
+  }
+  for (; at < length + capacity; at++) {
+    zx_value next_key =
+        at < length ? zxv_number((double)at + 1.0) : lua_slot(keys, at - length);
+    zx_value item =
+        at < length ? lua_slot(dense, at) : lua_slot(lua_slot(table, 3), at - length);
+    if (!lua_absent(next_key) && !lua_absent(item)) {
+      zx_value pair[2] = {next_key, item};
+      return zxv_array_from(pair, 2);
+    }
+  }
+  return zxv_undefined();
+}
+
+static zx_value lua_value_meta(zx_value value) {
+  if (lua_is_table(value)) {
+    return lua_slot(value, 4);
+  }
+  zx_value metadata = zx_import("ziran/lua/state.c", "metadata");
+  zx_value keys = lua_slot(metadata, 0), values = lua_slot(metadata, 1);
+  int type = (int)zxv_value_type(value);
+  zx_value key = type == T_USERDATA ? value : zxv_number((double)type);
+  for (unsigned i = 0; i < (unsigned)zxv_length(keys); i++) {
+    if (zxv_same(lua_slot(keys, i), key)) {
+      return lua_slot(values, i);
+    }
+  }
+  return zxv_undefined();
+}
+
+static void lua_value_set_meta(zx_value value, zx_value meta) {
+  if (lua_is_table(value)) {
+    lua_store(value, 4, meta);
+    return;
+  }
+  zx_value metadata = zx_import("ziran/lua/state.c", "metadata");
+  zx_value keys = lua_slot(metadata, 0), values = lua_slot(metadata, 1);
+  int type = (int)zxv_value_type(value);
+  zx_value key = type == T_USERDATA ? value : zxv_number((double)type);
+  unsigned count = (unsigned)zxv_length(keys);
+  for (unsigned i = 0; i < count; i++) {
+    if (zxv_same(lua_slot(keys, i), key)) {
+      lua_store(values, i, meta);
+      return;
+    }
+  }
+  lua_store(keys, count, key);
+  lua_store(values, count, meta);
+}
+
+static int lua_is_pack(zx_value value) {
+  return (int)zxv_value_type(value) == T_ARRAY &&
+         zxv_same(zxv_get(value, zxv_string("[[ziran/lua:pack]]")), zxv_boolean(1));
+}
+
+static zx_value lua_pack(zx_value values) {
+  zxv_set(values, zxv_string("[[ziran/lua:pack]]"), zxv_boolean(1));
+  return values;
+}
+
+static zx_value lua_as_bytes(zx_value value) {
+  if ((int)zxv_value_type(value) != T_STRING || zxv_is_bytes(value)) {
+    return value;
+  }
+  unsigned length = (unsigned)zxv_length(value);
+  unsigned char *bytes = malloc((size_t)length * 3 + 1);
+  unsigned count = 0;
+  for (unsigned i = 0; i < length; i++) {
+    unsigned code = (unsigned)zxv_char_code(value, (double)i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < length) {
+      unsigned low = (unsigned)zxv_char_code(value, (double)i + 1.0);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        code = 0x10000 + ((code - 0xd800) << 10) + low - 0xdc00;
+        i++;
+      }
+    }
+    if (code >= 0xd800 && code <= 0xdfff) {
+      code = 0xfffd;
+    }
+    if (code < 0x80) {
+      bytes[count++] = (unsigned char)code;
+    } else if (code < 0x800) {
+      bytes[count++] = (unsigned char)(0xc0 | (code >> 6));
+      bytes[count++] = (unsigned char)(0x80 | (code & 63));
+    } else if (code < 0x10000) {
+      bytes[count++] = (unsigned char)(0xe0 | (code >> 12));
+      bytes[count++] = (unsigned char)(0x80 | ((code >> 6) & 63));
+      bytes[count++] = (unsigned char)(0x80 | (code & 63));
+    } else {
+      bytes[count++] = (unsigned char)(0xf0 | (code >> 18));
+      bytes[count++] = (unsigned char)(0x80 | ((code >> 12) & 63));
+      bytes[count++] = (unsigned char)(0x80 | ((code >> 6) & 63));
+      bytes[count++] = (unsigned char)(0x80 | (code & 63));
+    }
+  }
+  zx_value result = zxv_bytes_from(bytes, count);
+  free(bytes);
+  return result;
+}
+
+static zx_value lua_literal_bytes(zx_value value) {
+  if ((int)zxv_value_type(value) != T_STRING || zxv_is_bytes(value)) {
+    return value;
+  }
+  unsigned length = (unsigned)zxv_length(value);
+  unsigned char *bytes = malloc((size_t)length + 1);
+  for (unsigned i = 0; i < length; i++) {
+    unsigned code = (unsigned)zxv_char_code(value, (double)i);
+    if (code > 255) {
+      free(bytes);
+      return lua_as_bytes(value);
+    }
+    bytes[i] = (unsigned char)code;
+  }
+  zx_value result = zxv_bytes_from(bytes, length);
+  free(bytes);
+  return result;
+}
+
+static zx_value lua_sequence_length(zx_value value) {
+  int type = lua_value_type(value);
+  if (type == T_ARRAY && !lua_is_pack(value)) {
+    return zxv_number(zxv_length(value));
+  }
+  if (type == T_USERDATA) {
+    zx_value name = zxv_userdata_class(value);
+    char *text = zxv_utf8(name);
+    int numeric = !strcmp(text, "Int8Array") || !strcmp(text, "Uint8Array") ||
+                  !strcmp(text, "Uint8ClampedArray") || !strcmp(text, "Int16Array") ||
+                  !strcmp(text, "Uint16Array") || !strcmp(text, "Int32Array") ||
+                  !strcmp(text, "Uint32Array") || !strcmp(text, "Float32Array") ||
+                  !strcmp(text, "Float64Array");
+    free(text);
+    if (numeric) {
+      return zxv_number(zxv_length(value));
+    }
+  }
+  return zxv_undefined();
+}
+
+static zx_value lua_tail_request(zx_value function, zx_value arguments) {
+  zx_value fields[2] = {function, arguments};
+  zx_value request = zxv_array_from(fields, 2);
+  zxv_set(request, zxv_string("[[ziran/lua:tail]]"), zxv_boolean(1));
+  return request;
+}
+
+static zx_value lua_finish_call(zx_value result) {
+  while ((int)zxv_value_type(result) == T_ARRAY &&
+         zxv_same(zxv_get(result, zxv_string("[[ziran/lua:tail]]")), zxv_boolean(1))) {
+    result = zxv_invoke_values(lua_slot(result, 0), lua_slot(result, 1));
+  }
+  return result;
+}
+
+static zx_value lua_invoke(zx_value function, zx_value arguments) {
+  return lua_finish_call(zxv_invoke_values(function, arguments));
+}
+
+/* Call result handling is a module boundary. Ordinary engine calls return
+ * the value unchanged; only Lua callers follow the module's tail requests. */
+static zx_value lua_call0(zx_value function) {
+  return lua_finish_call(zxv_call0(function));
+}
+
+static zx_value lua_call1(zx_value function, zx_value a) {
+  return lua_finish_call(zxv_call1(function, a));
+}
+
+static zx_value lua_call2(zx_value function, zx_value a, zx_value b) {
+  return lua_finish_call(zxv_call2(function, a, b));
+}
+
+static zx_value lua_call3(zx_value function, zx_value a, zx_value b, zx_value c) {
+  return lua_finish_call(zxv_call3(function, a, b, c));
+}
+
+#undef zxv_call0
+#undef zxv_call1
+#undef zxv_call2
+#undef zxv_call3
+#define zxv_call0 lua_call0
+#define zxv_call1 lua_call1
+#define zxv_call2 lua_call2
+#define zxv_call3 lua_call3
+
+#undef zxv_table_new
+#undef zxv_table_get
+#undef zxv_table_set
+#undef zxv_table_length
+#undef zxv_table_entry
+#undef zxv_table_meta
+#undef zxv_table_set_meta
+#undef zxv_value_meta
+#undef zxv_value_set_meta
+#undef zxv_is_pack
+#undef zxv_pack
+#undef zxv_as_bytes
+#undef zxv_as_literal_bytes
+#undef zxv_as_text
+#undef zxv_sequence_length
+#undef zxv_tail_request
+#undef zxv_invoke_values
+#undef zxv_function_field
+#define zxv_table_new lua_table_new
+#define zxv_table_get lua_table_get
+#define zxv_table_set lua_table_set
+#define zxv_table_length lua_table_length
+#define zxv_table_entry lua_table_entry
+#define zxv_table_meta lua_value_meta
+#define zxv_table_set_meta lua_value_set_meta
+#define zxv_value_meta lua_value_meta
+#define zxv_value_set_meta lua_value_set_meta
+#define zxv_is_pack lua_is_pack
+#define zxv_pack lua_pack
+#define zxv_as_bytes lua_as_bytes
+#define zxv_as_literal_bytes lua_literal_bytes
+#define zxv_as_text zxv_to_string
+#define zxv_sequence_length lua_sequence_length
+#define zxv_tail_request lua_tail_request
+#define zxv_invoke_values lua_invoke
+#define zxv_function_field zxv_get
+#endif
