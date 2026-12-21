@@ -1,0 +1,4 @@
+{
+  "register": "ziran_lua_compiler_register",
+  "compilerPackages": ["lua"]
+}

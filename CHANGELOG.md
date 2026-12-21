@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Select the compiler-owned Lua source-to-ZX01 package only when a loader
+  reaches lua.compile. Use the same optional provider on every target.
+
 - Record Lua environment capture indices as explicit function properties and
   resolve callable tail targets in the module before ordinary engine calls.
 
