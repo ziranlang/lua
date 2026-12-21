@@ -351,6 +351,64 @@ static zx_value base_ipairs(zx_value context, zx_value arguments) {
 
 /* select(n, ...): '#' as the first character counts the values; a negative
  * index counts from the end; Lua 5.1 clips a large one to the end. */
+/* The collector's pacing values, which LuaJIT's incremental collector
+ * reads and the engine's collector has no counterpart for: setpause and
+ * setstepmul keep and report them, with LuaJIT's defaults. */
+static double base_gc_pause = 200.0, base_gc_stepmul = 200.0;
+static int base_gc_running = 1;
+
+/* collectgarbage([option [, value]]), with LuaJIT 2.1's options and result
+ * types: an integer for stop, restart, collect, setpause and setstepmul, the
+ * heap estimate in KiB for count, a boolean for step and isrunning. */
+static zx_value base_collectgarbage(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value option = library_argument(arguments, list, 0);
+  char name[16] = "collect";
+  if (!base_nil(option)) {
+    if (!is_kind(option, T_STRING)) {
+      return library_type_error(arguments, list, 0, "collectgarbage", "string");
+    }
+    copy_chars(option, name, sizeof name);
+  }
+  double value = base_nil(library_argument(arguments, list, 1))
+                     ? 0.0
+                     : (double)base_int(arguments, list, 1, "collectgarbage");
+  if (!strcmp(name, "count")) {
+    return zxv_number(zxv_gc_count());
+  }
+  if (!strcmp(name, "collect") || !strcmp(name, "step")) {
+    zxv_gc_collect();
+    return name[0] == 's' ? zxv_boolean(1) : zxv_number(0.0);
+  }
+  if (!strcmp(name, "stop") || !strcmp(name, "restart")) {
+    base_gc_running = name[0] == 'r';
+    zxv_gc_automatic(base_gc_running);
+    return zxv_number(0.0);
+  }
+  if (!strcmp(name, "isrunning")) {
+    return zxv_boolean(base_gc_running);
+  }
+  if (!strcmp(name, "setpause") || !strcmp(name, "setstepmul")) {
+    double *setting = name[3] == 'p' ? &base_gc_pause : &base_gc_stepmul;
+    double previous = *setting;
+    *setting = value;
+    return zxv_number(previous);
+  }
+  char message[48];
+  unsigned at = library_write(message, 0, sizeof message, "invalid option '");
+  at = library_write(message, at, sizeof message, name);
+  library_write(message, at, sizeof message, "'");
+  return library_argument_error(0, "collectgarbage", message);
+}
+
+/* gcinfo(): the heap estimate in whole KiB. */
+static zx_value base_gcinfo(zx_value context, zx_value arguments) {
+  (void)context;
+  (void)arguments;
+  return zxv_number((double)(long long)zxv_gc_count());
+}
+
 static zx_value base_select(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
@@ -570,7 +628,8 @@ static zx_value base_pcall(zx_value context, zx_value arguments) {
 }
 
 static const LuaLibraryEntry base_functions[] = {
-    {"assert", base_assert},     {"error", base_error},
+    {"assert", base_assert},     {"collectgarbage", base_collectgarbage},
+    {"error", base_error},       {"gcinfo", base_gcinfo},
     {"getfenv", base_getfenv},   {"getmetatable", base_getmetatable},
     {"ipairs", base_ipairs},     {"pairs", base_pairs},
     {"pcall", base_pcall},       {"print", base_print},

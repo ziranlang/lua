@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `collectgarbage` and `gcinfo` to the base library over the engine's
+  collector controls, with LuaJIT 2.1's options and result types.
+
 - Add `getfenv` and `setfenv` to the base library over `levels.h`, position
   `error` messages at their level, and give library errors, argument
   errors and `assert` messages the caller's position as LuaJIT does.

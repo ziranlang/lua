@@ -86,8 +86,14 @@ given. `getfenv` and `setfenv` take a function or a stack level counted by
 `setfenv(0, t)` replaces it, and a library function's environment cannot
 change. Library errors, argument errors included, carry the position of the
 Lua function that called the library function, as `luaL_error` gives them;
-`assert` positions a string or number message the same way. `xpcall` waits
-for the engine's handler-protected call.
+`assert` positions a string or number message the same way.
+`collectgarbage` takes LuaJIT 2.1's options and result types over the
+engine's collector controls: `count` is its heap estimate in KiB, `step`
+runs a full collection and reports true, and `stop` and `restart` turn
+collection at allocation safepoints off and on. The engine's collector has
+no pacing parameters, so `setpause` and `setstepmul` keep and report
+theirs with LuaJIT's defaults. `gcinfo` is the estimate in whole KiB.
+`xpcall` waits for the engine's handler-protected call.
 
 `table` is Lua 5.1's table library with raw reads and writes: concat,
 insert, remove, sort, maxn and the compatibility entries foreach,
