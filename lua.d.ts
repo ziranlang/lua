@@ -1,4 +1,8 @@
 // Generated from the ZX01 image descriptor table.
+export declare function values_fixed(...args: any[]): any;
+
+export declare function site(...args: any[]): any;
+
 export declare function method_fixed(...args: any[]): any;
 
 export declare function call_fixed(...args: any[]): any;

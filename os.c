@@ -189,40 +189,42 @@ static int os_mktime(double year, double month, double day, double hour, double 
                      double second, int dst, double *out) {
   double years = floor(month / 12.0);
   int index = (int)(month - years * 12.0);
-  /* The time of day first, exactly, then one addition: summed left to right,
-     each step could round once the total passes 2^53, as C's integer
-     time_t never does. */
+  /* Every field is a whole int, so the days and the time of day are exact
+     doubles. The range check uses their double sum; past it the seconds
+     are summed and offset in 64-bit integers, as C's time_t is, and round
+     to a double only once, at the end. */
+  double days = ziran_days_from_civil(year + years, index + 1, 1.0) + day - 1.0;
   double clock_seconds = hour * 3600.0 + minute * 60.0 + second;
-  double wall =
-      (ziran_days_from_civil(year + years, index + 1, 1.0) + day - 1.0) * 86400.0 +
-      clock_seconds;
-  if (!(wall > -9e18 && wall < 9e18) ||
+  double estimate = days * 86400.0 + clock_seconds;
+  if (!(estimate > -9e18 && estimate < 9e18) ||
       (!os_host &&
-       (!os_local_range(wall - 172800.0) || !os_local_range(wall + 172800.0)))) {
+       (!os_local_range(estimate - 172800.0) || !os_local_range(estimate + 172800.0)))) {
     return 0;
   }
-  double instant = wall - os_guess_offset;
+  long long wall = (long long)days * 86400LL + (long long)clock_seconds;
+  long long instant = wall - (long long)os_guess_offset;
   for (int step = 0; step < 6; step++) {
-    double next = wall - os_local_offset(instant);
+    long long next = wall - (long long)os_local_offset((double)instant);
     if (next == instant) {
       break;
     }
     instant = next;
   }
   OsTime facts;
-  if (dst >= 0 && os_local(instant, &facts) && facts.dst >= 0 &&
-      (facts.dst != dst || wall - facts.offset != instant)) {
+  if (dst >= 0 && os_local((double)instant, &facts) && facts.dst >= 0 &&
+      (facts.dst != dst || wall - (long long)facts.offset != instant)) {
     /* A requested flag reads the wall time with that flag's offset: this
        instant's when it has the flag, else the nearest one's within a year. */
     if (facts.dst == dst) {
-      instant = wall - facts.offset;
+      instant = wall - (long long)facts.offset;
     } else {
       for (int week = 1; week <= 53; week++) {
         int found = 0;
         for (int sign = -1; sign <= 1 && !found; sign += 2) {
           OsTime other;
-          if (os_local(instant + sign * week * 604800.0, &other) && other.dst == dst) {
-            instant = wall - other.offset;
+          if (os_local((double)instant + sign * week * 604800.0, &other) &&
+              other.dst == dst) {
+            instant = wall - (long long)other.offset;
             found = 1;
           }
         }
@@ -233,8 +235,8 @@ static int os_mktime(double year, double month, double day, double hour, double 
     }
   }
   /* The C library keeps the offset this result was read with. */
-  os_guess_offset = wall - instant;
-  *out = instant;
+  os_guess_offset = (double)(wall - instant);
+  *out = (double)instant;
   return 1;
 }
 

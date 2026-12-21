@@ -96,6 +96,58 @@ static int sequence_of(zx_value value, double *length) {
   return 1;
 }
 
+/* Call sites --------------------------------------------------------------*/
+
+/* The latest call made through the call entries: its callee, the name text
+ * the call site gives it and whether it was a method call. A library
+ * function that raises an argument error reads it when it is that callee,
+ * so the message names and numbers the argument as luaL_argerror does for
+ * the call site. A tail call clears it: its calling frame is gone. */
+static zx_value site_callee;
+static zx_value site_name;
+static int site_method;
+
+#define SITE(fn, name, method)                                                  \
+  (site_callee = (fn), site_name = (name), site_method = (method))
+
+/* The name a site gives its callee: a method's own name, or the quoted part
+ * of the frontend's "local 'round'" text. Nil when the site has none. */
+static zx_value site_label(void) {
+  if (!is_kind(site_name, T_STRING)) {
+    return undefined();
+  }
+  if (site_method) {
+    return site_name;
+  }
+  char text[256];
+  unsigned length = copy_chars(site_name, text, sizeof text);
+  unsigned open = 0;
+  while (open < length && text[open] != '\'') {
+    open++;
+  }
+  unsigned close = length;
+  while (close > open + 1 && text[close - 1] != '\'') {
+    close--;
+  }
+  if (open >= length || close <= open + 1) {
+    return undefined();
+  }
+  text[close - 1] = 0;
+  return zxv_string(text + open + 1);
+}
+
+/* [callee, label, method] of the latest call site, for library families. */
+static zx_value site_entry(zx_value unused) {
+  (void)unused;
+  zx_value *items = malloc(3 * sizeof *items);
+  items[0] = site_callee;
+  items[1] = site_label();
+  items[2] = zxv_number(site_method ? 1.0 : 0.0);
+  zx_value site = zxv_array_from(items, 3);
+  free(items);
+  return site;
+}
+
 /* Calls -------------------------------------------------------------------*/
 
 /* ZX parameters typed as arrays or records receive a copy of a Lua table:
@@ -208,6 +260,11 @@ static zx_value call_indirect(zx_value arguments, int keep, int tail) {
     items[i] = list_item(arguments, list.fixed, i + 2);
   }
   zx_value result;
+  if (tail) {
+    site_callee = undefined();
+  } else {
+    SITE(fn, list.total > 1 ? list_item(arguments, list.fixed, 1) : undefined(), 0);
+  }
   if (tail && is_kind(fn, T_FUNCTION) && !zxv_is_closure(fn)) {
     /* Lua keeps the caller's frame when the callee is a C function. */
     result = call(fn, items, count, 0);
@@ -254,6 +311,11 @@ static zx_value call_entry(zx_value mode, zx_value arguments) {
   if (count > 3 ||
       (count && zxv_is_closure(fn) && zxv_parameter_type(fn, zxv_number(0)) >= 0.0)) {
     return call_indirect(arguments, keep, tail);
+  }
+  if (tail) {
+    site_callee = undefined();
+  } else {
+    SITE(fn, zxv_get(arguments, zxv_number(1)), 0);
   }
   zx_value result;
   if (count == 0) {
@@ -303,6 +365,7 @@ static zx_value tail_body(zx_value arguments) {
   }
   zx_value span = zxv_array_from(items, count);
   free(items);
+  site_callee = undefined();
   return zxv_tail_request(fn, span);
 }
 
@@ -362,6 +425,7 @@ static zx_value call_fixed(zx_value code, zx_value fn, zx_value name, zx_value a
   if (is_kind(c, T_NULL)) {
     c = undefined();
   }
+  SITE(fn, name, 0);
   zx_value result = count == 0   ? zxv_call0(fn)
                     : count == 1 ? zxv_call1(fn, a)
                     : count == 2 ? zxv_call2(fn, a, b)
@@ -375,6 +439,11 @@ static zx_value method_call(int policy, zx_value fn, zx_value name, zx_value *it
                             unsigned count) {
   int keep = policy != CALL_FIRST;
   int tail = policy == CALL_TAIL;
+  if (tail) {
+    site_callee = undefined();
+  } else {
+    SITE(fn, name, 1);
+  }
   zx_value result;
   if (tail && is_kind(fn, T_FUNCTION) && !zxv_is_closure(fn)) {
     result = call(fn, items, count, 1);
@@ -444,6 +513,7 @@ static zx_value method_fixed(zx_value code, zx_value object, zx_value name, zx_v
   }
   if (count < 3 && is_kind(fn, T_FUNCTION) && zxv_is_closure(fn) &&
       zxv_parameter_type(fn, zxv_number(0)) < 0.0) {
+    SITE(fn, name, 1);
     zx_value result = count == 0   ? zxv_call1(fn, object)
                       : count == 1 ? zxv_call2(fn, object, a)
                                    : zxv_call3(fn, object, a, b);
@@ -980,6 +1050,23 @@ static zx_value values_entry(zx_value context, zx_value arguments) {
   return zxv_pack(span);
 }
 
+/* The fixed form of values: COUNT single values as a result pack, like
+   call_fixed. A last value that is itself a pack expands as in values. */
+static zx_value values_fixed(zx_value count_value, zx_value a, zx_value b, zx_value c) {
+  unsigned count = (unsigned)zxv_as_number(count_value) & 3u;
+  zx_value last = count == 1 ? a : count == 2 ? b : c;
+  zx_value *items = malloc(3 * sizeof *items);
+  items[0] = a;
+  items[1] = b;
+  items[2] = c;
+  zx_value span = zxv_array_from(items, count);
+  free(items);
+  if (count && is_kind(last, T_ARRAY) && zxv_is_pack(last)) {
+    return values_entry(undefined(), span);
+  }
+  return zxv_pack(span);
+}
+
 /* Selects one result from a pack by the instruction's zero-based index. */
 static zx_value select_entry(zx_value values, zx_value index_argument) {
   double index = zxv_as_number(index_argument);
@@ -1037,23 +1124,26 @@ static unsigned math_write(char *out, unsigned at, unsigned capacity,
   return at;
 }
 
-static unsigned math_write_number(char *out, unsigned at, unsigned capacity,
-                                  long long value) {
-  char digits[24];
-  unsigned count = 0;
-  unsigned long long magnitude =
-      value < 0 ? (unsigned long long)(-(value + 1)) + 1 : (unsigned long long)value;
-  do {
-    digits[count++] = (char)('0' + (int)(magnitude % 10));
-    magnitude /= 10;
-  } while (magnitude);
-  if (value < 0 && at < capacity - 1) {
-    out[at++] = '-';
+/* The math functions this module bound, keyed by function, with their
+ * names. An argument error names and numbers its argument by the latest
+ * call site only when that site called this function. */
+static zx_value math_names;
+
+static zx_value math_error(unsigned index, const char *name, const char *message) {
+  zx_value label = undefined();
+  int method = 0;
+  if (is_kind(math_names, T_TABLE) && is_kind(site_callee, T_FUNCTION)) {
+    zx_value own = zxv_table_get(math_names, site_callee);
+    char text[64];
+    if (is_kind(own, T_STRING)) {
+      copy_chars(own, text, sizeof text);
+      if (!strcmp(text, name)) {
+        label = site_label();
+        method = site_method;
+      }
+    }
   }
-  while (count && at < capacity - 1) {
-    out[at++] = digits[--count];
-  }
-  return at;
+  return argument_error(index, name, message, label, method);
 }
 
 /* "bad argument #1 to 'sin' (number expected, got table)" — the message
@@ -1071,16 +1161,11 @@ static double math_number(zx_value arguments, List list, unsigned index,
   }
   char kind[64];
   const char *got = math_is_nil(value) ? "no value" : type_name(value, kind);
-  char text[200];
-  unsigned at = math_write(text, 0, sizeof text, "bad argument #");
-  at = math_write_number(text, at, sizeof text, (long long)(index + 1));
-  at = math_write(text, at, sizeof text, " to '");
-  at = math_write(text, at, sizeof text, name);
-  at = math_write(text, at, sizeof text, "' (number expected, got ");
-  at = math_write(text, at, sizeof text, got);
-  text[at++] = ')';
-  text[at] = 0;
-  fail(text, "", "", "");
+  char message[120];
+  unsigned at = math_write(message, 0, sizeof message, "number expected, got ");
+  at = math_write(message, at, sizeof message, got);
+  message[at] = 0;
+  math_error(index, name, message);
   return 0.0;
 }
 
@@ -1254,13 +1339,7 @@ static zx_value math_random(zx_value context, zx_value arguments) {
     high = math_integer(math_number(arguments, list, 1, "random"));
   }
   if (low > high) {
-    char text[80];
-    unsigned at = math_write(text, 0, sizeof text, "bad argument #");
-    at = math_write_number(text, at, sizeof text, list.total == 1 ? 1 : 2);
-    at = math_write(text, at, sizeof text, " to 'random' (interval is empty)");
-    text[at] = 0;
-    fail(text, "", "", "");
-    return undefined();
+    return math_error(list.total == 1 ? 0 : 1, "random", "interval is empty");
   }
   /* Wide ranges compute the span in the double domain: high - low + 1 in
      the integer domain overflows signed arithmetic for extreme arguments. */
@@ -1320,9 +1399,11 @@ static const struct {
  * module-bound function values, pi and huge as numbers. */
 static zx_value math_table(void) {
   zx_value table = zxv_table_new(zxv_number(30.0), zxv_number(30.0));
+  math_names = zxv_table_new(zxv_number(0.0), zxv_number(30.0));
   for (size_t i = 0; i < sizeof math_functions / sizeof math_functions[0]; i++) {
-    zxv_table_set(table, key_of(zxv_string(math_functions[i].name)),
-                  zxv_bind(math_functions[i].function, undefined()));
+    zx_value function = zxv_bind(math_functions[i].function, undefined());
+    zxv_table_set(table, key_of(zxv_string(math_functions[i].name)), function);
+    zxv_table_set(math_names, function, zxv_string(math_functions[i].name));
   }
   /* Lua 5.0's math.mod stays as the same function value as math.fmod. */
   zxv_table_set(table, key_of(zxv_string("mod")),
@@ -1384,4 +1465,6 @@ static void zx_module_init(void) {
   zxv_export("math_open", zxv_bind(math_open, undefined()));
   zxv_export("call_fixed", zxv_callback(call_fixed));
   zxv_export("method_fixed", zxv_callback(method_fixed));
+  zxv_export("site", zxv_callback(site_entry));
+  zxv_export("values_fixed", zxv_callback(values_fixed));
 }

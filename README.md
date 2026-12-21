@@ -11,7 +11,15 @@ neutral.
 `call_fixed` and `method_fixed` take a call with at most three arguments,
 none of which can expand to several values, as positional parameters, so
 the call builds no argument list. They behave like `call`, `call_keep`,
-`method` and `method_keep`.
+`method` and `method_keep`. `values_fixed` does the same for a return of
+up to three single values.
+
+The call entries record the latest call site: its callee, the name the
+site gives it and whether it is a method call. A library function's
+argument error uses that record when the site called it, so messages name
+and number arguments as `luaL_argerror` does: `bad argument #1 to 'round'`
+for a local alias of `math.floor`, `bad argument #1 to 'seek'` for
+`f:seek("middle")` and `calling 'abs' on bad self` for `t:abs()`.
 
 ## Math
 
