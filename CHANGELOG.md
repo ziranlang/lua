@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Position operation and math argument errors at their Lua caller. Share the
+  library stack metadata without a cyclic import through the library API.
+
 - Reuse table slots for ASCII field literals. Check the live key on each
   read so table growth, deletion and metatable lookups retain Lua semantics.
 

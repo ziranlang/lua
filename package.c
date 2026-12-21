@@ -7,7 +7,7 @@
  * (levels.h) and replaces that function's environment. */
 #include <stdint.h>
 #include <zx.h>
-#include "levels.h"
+#include "library.h"
 
 /* LuaJIT 2.1's defaults for an installation under /usr/local. */
 #define PACKAGE_PATH                                                                   \

@@ -9,7 +9,25 @@
 #include <string.h>
 #include <zx.h>
 #include "../math/random.h"
-#include "value.h"
+#include "levels.h"
+
+/* Operation entries are adapter frames, not Lua stack levels. Their errors
+ * belong to the innermost Lua function, as luaG_runerror positions them. */
+static zx_value operation_error(const char *head, const char *body, const char *mid,
+                                const char *tail) {
+  zx_value message = zxv_string(head);
+  if (body[0]) {
+    message = zxv_concat(message, zxv_string(body));
+  }
+  if (mid[0]) {
+    message = zxv_concat(message, zxv_string(mid));
+  }
+  if (tail[0]) {
+    message = zxv_concat(message, zxv_string(tail));
+  }
+  zxv_throw(zxv_concat(lua_where(0.0), message));
+  return undefined();
+}
 
 static unsigned strlen_like(const char *text) {
   unsigned length = 0;
@@ -193,7 +211,7 @@ static zx_value call_target(zx_value fn, zx_value **arguments, unsigned *length)
       free(items);
       char what[256];
       describe(undefined(), fn, what);
-      return fail("attempt to call ", what, "", "");
+      return operation_error("attempt to call ", what, "", "");
     }
     zx_value *shifted = malloc((count + 1) * sizeof *shifted);
     shifted[0] = fn;
@@ -248,7 +266,7 @@ static zx_value call(zx_value fn, zx_value *items, unsigned count, int receiver)
 static zx_value call_indirect(zx_value arguments, int keep, int tail) {
   List list = list_of(arguments);
   if (list.total < 1) {
-    return fail("attempt to call a ", "value", "", "");
+    return operation_error("attempt to call a ", "value", "", "");
   }
   zx_value fn = list_item(arguments, list.fixed, 0);
   /* A named call of a value that cannot be called names it, as Lua does:
@@ -262,7 +280,7 @@ static zx_value call_indirect(zx_value arguments, int keep, int tail) {
     } else if (!is_nothing(name) && zxv_length(name) != 0.0) {
       char what[256];
       describe(name, fn, what);
-      return fail("attempt to call ", what, "", "");
+      return operation_error("attempt to call ", what, "", "");
     }
   }
   unsigned count = list.total > 2 ? list.total - 2 : 0;
@@ -272,7 +290,7 @@ static zx_value call_indirect(zx_value arguments, int keep, int tail) {
   }
   zx_value result;
   SITE(fn, list.total > 1 ? list_item(arguments, list.fixed, 1) : undefined(), 0);
-  if (tail && is_kind(fn, T_FUNCTION) && !zxv_is_closure(fn)) {
+  if (tail && is_kind(fn, T_FUNCTION) && !lua_is_function(fn)) {
     /* Lua keeps the caller's frame when the callee is a C function. */
     result = call(fn, items, count, 0);
     return result;
@@ -365,7 +383,7 @@ static zx_value call_entry(zx_value mode, zx_value arguments) {
 static zx_value tail_body(zx_value arguments) {
   List list = list_of(arguments);
   if (list.total < 1) {
-    return fail("attempt to call a ", "value", "", "");
+    return operation_error("attempt to call a ", "value", "", "");
   }
   zx_value fn = list_item(arguments, list.fixed, 0);
   unsigned count = list.total > 2 ? list.total - 2 : 0;
@@ -457,7 +475,7 @@ static zx_value method_call(int policy, zx_value fn, zx_value name, zx_value *it
   int tail = policy == CALL_TAIL;
   SITE(fn, name, 1);
   zx_value result;
-  if (tail && is_kind(fn, T_FUNCTION) && !zxv_is_closure(fn)) {
+  if (tail && is_kind(fn, T_FUNCTION) && !lua_is_function(fn)) {
     result = call(fn, items, count, 1);
     return result;
   }
@@ -466,7 +484,7 @@ static zx_value method_call(int policy, zx_value fn, zx_value name, zx_value *it
       char what[256];
       describe(name, fn, what);
       free(items);
-      return fail("attempt to call ", what, "", "");
+      return operation_error("attempt to call ", what, "", "");
     }
     /* tail_request prepends fn. The first argument must still be self. */
     zx_value span = zxv_array_from(items, count);
@@ -480,7 +498,7 @@ static zx_value method_call(int policy, zx_value fn, zx_value name, zx_value *it
 static zx_value method_missing(zx_value name) {
   char text[200];
   copy_chars(name, text, sizeof text);
-  return fail("attempt to call method '", text, "' (a nil", " value)");
+  return operation_error("attempt to call method '", text, "' (a nil", " value)");
 }
 
 /* Method entries receive [object, name_text, arguments...]. The method is
@@ -489,7 +507,7 @@ static zx_value method_entry(zx_value mode, zx_value arguments) {
   int policy = (int)zxv_as_number(mode);
   List list = list_of(arguments);
   if (list.total < 2) {
-    return fail("attempt to call a ", "value", "", "");
+    return operation_error("attempt to call a ", "value", "", "");
   }
   zx_value object = list_item(arguments, list.fixed, 0);
   zx_value name = list_item(arguments, list.fixed, 1);
@@ -588,7 +606,7 @@ static zx_value index_value(zx_value object, zx_value key) {
 static zx_value index_error(zx_value name, zx_value object) {
   char what[256];
   describe(name, object, what);
-  return fail("attempt to index ", what, "", "");
+  return operation_error("attempt to index ", what, "", "");
 }
 
 /* Short text fields repeat across many tables. Keep a bounded set of slot
@@ -789,13 +807,14 @@ static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
     }
     object = handler;
   }
-  return fail("loop in gettable", "", "", "");
+  return operation_error("loop in gettable", "", "", "");
 }
 
 /* Keep diagnostic buffers and linear-memory temporaries out of table stores. */
 static zx_value record_key_error(zx_value key) {
   char buffer[64];
-  return fail("attempt to use a ", type_name(key, buffer), " key on a ZX record", "");
+  return operation_error("attempt to use a ", type_name(key, buffer),
+                         " key on a ZX record", "");
 }
 
 static zx_value set_index_entry(zx_value object, zx_value key, zx_value value) {
@@ -846,7 +865,7 @@ static zx_value set_index_entry(zx_value object, zx_value key, zx_value value) {
         double number = zxv_as_number(key);
         if (!is_kind(key, T_NUMBER) || number != number || number - number != 0.0 ||
             floor(number) != number || number < 1.0) {
-          return fail("ZX arrays take positive integer keys", "", "", "");
+          return operation_error("ZX arrays take positive integer keys", "", "", "");
         }
         zxv_set(object, zxv_number(number - 1.0), value);
         return undefined();
@@ -862,7 +881,7 @@ static zx_value set_index_entry(zx_value object, zx_value key, zx_value value) {
     }
     object = handler;
   }
-  return fail("loop in settable", "", "", "");
+  return operation_error("loop in settable", "", "", "");
 }
 
 /* Arithmetic, comparison and concatenation --------------------------------*/
@@ -881,7 +900,7 @@ static zx_value parsed_operand(zx_value value) {
 static zx_value arith_metamethod(unsigned op, zx_value a, zx_value b, zx_value name,
                                  zx_value operand) {
   if (op > 5) {
-    return fail("invalid arithmetic operation", "", "", "");
+    return operation_error("invalid arithmetic operation", "", "", "");
   }
   const char *event = arith_events[op];
   zx_value handler = metamethod(a, event);
@@ -891,7 +910,7 @@ static zx_value arith_metamethod(unsigned op, zx_value a, zx_value b, zx_value n
   if (is_nothing(handler)) {
     char what[256];
     describe(name, operand, what);
-    return fail("attempt to perform arithmetic on ", what, "", "");
+    return operation_error("attempt to perform arithmetic on ", what, "", "");
   }
   return first(zxv_call2(handler, a, b));
 }
@@ -924,7 +943,7 @@ static zx_value arith_entry(zx_value op_value, zx_value a, zx_value b, zx_value 
   case 5:
     return zxv_number(pow(x, y));
   default:
-    return fail("invalid arithmetic operation", "", "", "");
+    return operation_error("invalid arithmetic operation", "", "", "");
   }
 }
 
@@ -939,7 +958,7 @@ static zx_value unary_entry(zx_value op_value, zx_value a) {
     if (is_nothing(handler)) {
       char what[256];
       describe(undefined(), a, what);
-      return fail("attempt to perform arithmetic on ", what, "", "");
+      return operation_error("attempt to perform arithmetic on ", what, "", "");
     }
     return first(zxv_call2(handler, a, a));
   }
@@ -962,9 +981,10 @@ static zx_value unary_entry(zx_value op_value, zx_value a) {
       return first(zxv_call2(handler, a, undefined()));
     }
     char buffer[64];
-    return fail("attempt to get length of a ", type_name(a, buffer), " value", "");
+    return operation_error("attempt to get length of a ", type_name(a, buffer),
+                           " value", "");
   }
-  return fail("invalid unary operation", "", "", "");
+  return operation_error("invalid unary operation", "", "", "");
 }
 
 /* Byte order compare of two strings, normalized to bytes. Equal content
@@ -1011,9 +1031,10 @@ static int less(zx_value a, zx_value b, int or_equal) {
   }
   char left[64], right[64];
   if (type_of(a) == type_of(b)) {
-    fail("attempt to compare two ", type_name(a, left), " values", "");
+    operation_error("attempt to compare two ", type_name(a, left), " values", "");
   }
-  fail("attempt to compare ", type_name(a, left), " with ", type_name(b, right));
+  operation_error("attempt to compare ", type_name(a, left), " with ",
+                  type_name(b, right));
   return 0;
 }
 
@@ -1068,7 +1089,7 @@ static zx_value compare_entry(zx_value op_value, zx_value a, zx_value b) {
   case 5:
     return zxv_boolean(less(b, a, 1));
   default:
-    return fail("invalid comparison", "", "", "");
+    return operation_error("invalid comparison", "", "", "");
   }
 }
 
@@ -1152,8 +1173,9 @@ static zx_value concat_body(zx_value arguments) {
       if (items != stack_items) {
         free(items);
       }
-      return fail("attempt to concatenate a ",
-                  type_name(concatenable(left) ? right : left, buffer), " value", "");
+      return operation_error("attempt to concatenate a ",
+                             type_name(concatenable(left) ? right : left, buffer),
+                             " value", "");
     }
     right = first(zxv_call2(handler, left, right));
     at--;
@@ -1181,7 +1203,7 @@ static zx_value table_entry(zx_value context, zx_value arguments) {
       arguments_length > 0.0 ? zxv_as_number(zxv_get(arguments, zxv_number(0.0))) : 0.0;
   unsigned array = hint >= 0.0 && hint <= 1000000.0 ? (unsigned)hint : 0;
   if ((double)array > (double)count || (count - array) % 2) {
-    return fail("invalid table constructor", "", "", "");
+    return operation_error("invalid table constructor", "", "", "");
   }
   /* The positional span expands its last pack. */
   unsigned fixed = array, extra_length = 0;
@@ -1273,7 +1295,7 @@ static zx_value for_number(zx_value value, zx_value which_value) {
   double which = zxv_as_number(which_value);
   static const char *const names[3] = {"initial value", "limit", "step"};
   const char *name = names[which >= 0.0 && which < 3.0 ? (int)which : 0];
-  return fail("'for' ", name, " must be", " a number");
+  return operation_error("'for' ", name, " must be", " a number");
 }
 
 /* Lua math library ----------------------------------------------------------*/
@@ -1322,7 +1344,10 @@ static zx_value math_error(unsigned index, const char *name, const char *message
       }
     }
   }
-  return argument_error(index, name, message, label, method);
+  char text[512];
+  argument_text(text, sizeof text, index, name, message, label, method);
+  zxv_throw(zxv_concat(lua_where(1.0), library_text(text)));
+  return undefined();
 }
 
 /* "bad argument #1 to 'sin' (number expected, got table)" — the message
@@ -1583,6 +1608,7 @@ static zx_value math_table(void) {
     zx_value function = zxv_bind(math_functions[i].function, undefined());
     zxv_table_set(table, key_of(zxv_string(math_functions[i].name)), function);
     zxv_table_set(math_names, function, zxv_string(math_functions[i].name));
+    zxv_table_set(library_shared_names(), function, zxv_string(math_functions[i].name));
   }
   /* Lua 5.0's math.mod stays as the same function value as math.fmod. */
   zxv_table_set(table, key_of(zxv_string("mod")),

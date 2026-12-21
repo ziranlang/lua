@@ -10,7 +10,7 @@
  * level is recognized whichever family bound it. */
 #ifndef ZIRAN_LUA_LEVELS_H
 #define ZIRAN_LUA_LEVELS_H
-#include "library.h"
+#include "context.h"
 
 typedef struct {
   zx_value function;

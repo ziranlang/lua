@@ -7,7 +7,7 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
-#include "value.h"
+#include "levels.h"
 
 typedef struct {
   const char *name;
@@ -22,46 +22,6 @@ static zx_value library_argument(zx_value arguments, List list, unsigned index) 
 static int library_is_nil(zx_value value) {
   return is_nothing(value) || is_kind(value, T_NULL);
 }
-
-/* Appends text and returns the write position, truncating at the capacity. */
-static unsigned library_write(char *out, unsigned at, unsigned capacity,
-                              const char *text) {
-  for (unsigned i = 0; text[i] && at < capacity - 1; i++) {
-    out[at++] = text[i];
-  }
-  out[at] = 0;
-  return at;
-}
-
-/* The library functions every family bound, keyed by function, with their
- * names. An argument error names and numbers its argument by the latest
- * call site (the ziran/lua site entry) when that site called one of them
- * under the same name, and names the function '?' when the site gives it no
- * name or did not call it, as Lua does. */
-static zx_value library_names;
-
-/* The names table shared by every family of the state: a closure's name
- * for argument errors and for telling library functions (C levels) from
- * adapter frames. state.c exports an empty cell; the first family to need
- * the table creates it in slot zero, and each family caches it. */
-static zx_value library_shared_names(void) {
-  if (!is_kind(library_names, T_TABLE)) {
-    zx_value cell = zx_import("./state.c", "names");
-    zx_value table =
-        zxv_length(cell) >= 1.0 ? zxv_get(cell, zxv_number(0.0)) : undefined();
-    if (!is_kind(table, T_TABLE)) {
-      table = zxv_table_new(zxv_number(0.0), zxv_number(64.0));
-      zxv_append(cell, table);
-    }
-    library_names = table;
-  }
-  return library_names;
-}
-
-/* "short_src:line: " of a Lua level, from levels.h, which this header
- * includes at its end. */
-static zx_value lua_where(double level);
-static zx_value library_text(const char *text);
 
 /* Raises MESSAGE as luaL_error does: after the position of the Lua function
  * that called the library function (level 1), or as given when that caller
@@ -138,11 +98,6 @@ static zx_value library_values(const zx_value *items, unsigned count) {
     return items[0];
   }
   return zxv_pack(zxv_array_from(items, count));
-}
-
-/* A Lua string with the bytes of NUL-terminated ASCII text. */
-static zx_value library_text(const char *text) {
-  return zxv_as_bytes(zxv_string(text));
 }
 
 /* A Lua string with exactly these bytes, whatever their encoding. */
@@ -265,7 +220,5 @@ static void library_register(zx_value environment, const char *name, zx_value ta
     }
   }
 }
-
-#include "levels.h"
 
 #endif

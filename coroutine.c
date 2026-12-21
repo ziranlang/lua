@@ -4,7 +4,7 @@
  * whose body calls the Lua function with Lua's call rules; the values of a
  * resume, a yield or a return cross as one result pack. */
 #include <zx.h>
-#include "levels.h"
+#include "library.h"
 
 enum { FIBER_SUSPENDED, FIBER_RUNNING, FIBER_NORMAL, FIBER_DEAD };
 

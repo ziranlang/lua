@@ -7,7 +7,7 @@
  * engine's reflection and loader builtins exist. */
 #include <stdint.h>
 #include <zx.h>
-#include "levels.h"
+#include "library.h"
 
 /* luaL_optint: a missing or nil argument takes the default, any other
  * value must convert to a number, which truncates like the C cast to int

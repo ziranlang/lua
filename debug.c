@@ -9,7 +9,7 @@
  * debug.debug are not provided yet: they need instrumentation events and
  * runtime chunk compilation. */
 #include <zx.h>
-#include "levels.h"
+#include "library.h"
 
 /* The globals, the registry and the environments set on functions that are
  * not Lua functions, keyed by object. */
