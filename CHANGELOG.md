@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reuse table slots for ASCII field literals. Check the live key on each
+  read so table growth, deletion and metatable lookups retain Lua semantics.
+
 - Locate short field hints directly from the length, middle and last code
   units. Verify the full name and live table key before reading a cached slot.
 

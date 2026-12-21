@@ -41,6 +41,8 @@ export declare function arith(...args: any[]): any;
 
 export declare function set_index(...args: any[]): any;
 
+export declare function ascii_field(...args: any[]): any;
+
 export declare function index(...args: any[]): any;
 
 export declare function for_number(...args: any[]): any;

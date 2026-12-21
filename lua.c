@@ -599,6 +599,44 @@ enum { FIELD_HINTS = 256, SHORT_FIELD = 64, FIELD_WIDTH = 4 };
 
 static zx_value field_hints;
 
+/* ASCII literals have identical text and byte spellings. Their pool index
+ * only selects a hint, never a table slot. Chunks can reuse indices, tables
+ * can grow, and the same expression can see unrelated receivers. Check the
+ * live key before every hit and retain only numeric offsets. */
+enum { LITERAL_SLOTS = 1024 };
+
+static zx_value literal_slots;
+
+static zx_value ascii_field(zx_value object, zx_value key, zx_value name,
+                            zx_value literal) {
+  if (!lua_is_table(object)) {
+    return index_entry(object, key, name);
+  }
+  double id = zxv_as_number(literal);
+  if (!(id >= 0.0 && id < 4294967296.0)) {
+    return index_entry(object, key, name);
+  }
+  unsigned at = (unsigned)id & (LITERAL_SLOTS - 1);
+  zx_value hints = literal_slots;
+  zx_value keys = lua_slot(object, 2);
+  zx_value hint = lua_slot(hints, at);
+  unsigned capacity = (unsigned)zxv_length(keys);
+  unsigned slot = is_kind(hint, T_NUMBER) ? (unsigned)zxv_as_number(hint) : capacity;
+  if (slot >= capacity || !zxv_same(lua_slot(keys, slot), key)) {
+    slot = lua_hash_slot(keys, key, lua_key_hash(key));
+    if (slot >= capacity || lua_absent(lua_slot(keys, slot))) {
+      return index_entry(object, key, name);
+    }
+    lua_store(hints, at, zxv_number((double)slot));
+  }
+  zx_value value = lua_slot(lua_slot(object, 3), slot);
+  if (is_nothing(value)) {
+    /* Deleted keys remain in the span for next. A miss can invoke __index. */
+    return index_entry(object, key, name);
+  }
+  return value;
+}
+
 /* The middle unit separates equal-length names with the same prefix and
  * suffix. Only the full text and current table key can establish a hit.
  * Pass a stable text register and a nonzero, bounded length. */
@@ -1656,12 +1694,15 @@ static zx_value foreign_set(zx_value object, zx_value key, zx_value value) {
 static void zx_module_init(void) {
   field_hints = zxv_array();
   lua_store(field_hints, FIELD_HINTS * FIELD_WIDTH - 1, undefined());
+  literal_slots = zxv_array();
+  lua_store(literal_slots, LITERAL_SLOTS - 1, undefined());
   zxv_export("foreign_table", zxv_callback(foreign_table));
   zxv_export("foreign_get", zxv_callback(foreign_get));
   zxv_export("foreign_has", zxv_callback(foreign_has));
   zxv_export("foreign_set", zxv_callback(foreign_set));
   zxv_export("for_number", zxv_callback(for_number));
   zxv_export("index", zxv_callback(index_entry));
+  zxv_export("ascii_field", zxv_callback(ascii_field));
   zxv_export("set_index", zxv_callback(set_index_entry));
   zxv_export("arith", zxv_callback(arith_entry));
   zxv_export("unary", zxv_callback(unary_entry));

@@ -8,6 +8,12 @@ neutral.
 `for_number` coerces a numeric for loop's start, limit and step like Lua
 `tonumber` and names the offending part when one is not a number.
 
+The frontend uses `ascii_field(object, key, name, literal)` for ASCII
+field names and globals. `literal` is a string pool index used to remember
+a possible slot. Different chunks can reuse the same index. Each read
+checks the current table key and reads the current value. Missing and
+deleted fields still honor `__index`. Dynamic and non-ASCII keys use `index`.
+
 `call_fixed` and `method_fixed` take a call with at most three arguments,
 none of which can expand to several values, as positional parameters, so
 the call builds no argument list. They behave like `call`, `call_keep`,
