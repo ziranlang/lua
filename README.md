@@ -8,6 +8,11 @@ neutral.
 `for_number` coerces a numeric for loop's start, limit and step like Lua
 `tonumber` and names the offending part when one is not a number.
 
+`call_fixed` and `method_fixed` take a call with at most three arguments,
+none of which can expand to several values, as positional parameters, so
+the call builds no argument list. They behave like `call`, `call_keep`,
+`method` and `method_keep`.
+
 ## Math
 
 The `math` family runs over libm and the shared `ziran/math` random core.

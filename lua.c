@@ -324,31 +324,57 @@ static zx_value tail_entry(zx_value context, zx_value arguments) {
   return tail_body(arguments);
 }
 
-/* Method entries receive [object, name_text, arguments...]. The method is
- * looked up on the object; self leads the argument list. */
-static zx_value method_entry(zx_value mode, zx_value arguments) {
-  int policy = (int)zxv_as_number(mode);
+/* The array a variadic call entry receives: [head, name_text, arguments...]. */
+static zx_value fixed_list(zx_value head, zx_value name, zx_value a, zx_value b,
+                           zx_value c, unsigned count) {
+  zx_value *items = malloc(5 * sizeof *items);
+  items[0] = head;
+  items[1] = name;
+  items[2] = a;
+  items[3] = b;
+  items[4] = c;
+  zx_value list = zxv_array_from(items, count + 2);
+  free(items);
+  return list;
+}
+
+/* The fixed entries take a call with at most three arguments, none of which
+ * can expand to several values, as positional parameters: no argument array
+ * is built. CODE is the result policy times four plus the argument count;
+ * unused parameters are nil. The short path is the variadic entry's own, and
+ * every other call takes the variadic path with the same argument list. */
+static zx_value call_fixed(zx_value code, zx_value fn, zx_value name, zx_value a,
+                           zx_value b, zx_value c) {
+  unsigned value = (unsigned)zxv_as_number(code);
+  int policy = (int)(value >> 2);
+  unsigned count = value & 3u;
+  zx_value last = count == 1 ? a : count == 2 ? b : c;
+  if (!is_kind(fn, T_FUNCTION) || (count && is_kind(last, T_ARRAY) && zxv_is_pack(last)) ||
+      (count && zxv_is_closure(fn) && zxv_parameter_type(fn, zxv_number(0)) >= 0.0)) {
+    return call_entry(zxv_number(policy), fixed_list(fn, name, a, b, c, count));
+  }
+  if (is_kind(a, T_NULL)) {
+    a = undefined();
+  }
+  if (is_kind(b, T_NULL)) {
+    b = undefined();
+  }
+  if (is_kind(c, T_NULL)) {
+    c = undefined();
+  }
+  zx_value result = count == 0   ? zxv_call0(fn)
+                    : count == 1 ? zxv_call1(fn, a)
+                    : count == 2 ? zxv_call2(fn, a, b)
+                                 : zxv_call3(fn, a, b, c);
+  return policy != CALL_FIRST || !is_kind(result, T_ARRAY) ? result : first(result);
+}
+
+/* A method call after its lookup. ITEMS holds self and then the arguments;
+   the call takes ownership of it. */
+static zx_value method_call(int policy, zx_value fn, zx_value name, zx_value *items,
+                            unsigned count) {
   int keep = policy != CALL_FIRST;
   int tail = policy == CALL_TAIL;
-  List list = list_of(arguments);
-  if (list.total < 2) {
-    return fail("attempt to call a ", "value", "", "");
-  }
-  zx_value object = list_item(arguments, list.fixed, 0);
-  zx_value name = list_item(arguments, list.fixed, 1);
-  zx_value fn = index_value(object, name);
-  if (is_nothing(fn)) {
-    char text[200];
-    copy_chars(name, text, sizeof text);
-    return fail("attempt to call method '", text, "' (a nil", " value)");
-  }
-  unsigned count = list.total > 2 ? list.total - 2 : 0;
-  zx_value *items = malloc((count + 1) * sizeof *items);
-  items[0] = object;
-  for (unsigned i = 0; i < count; i++) {
-    items[i + 1] = list_item(arguments, list.fixed, i + 2);
-  }
-  count++;
   zx_value result;
   if (tail && is_kind(fn, T_FUNCTION) && !zxv_is_closure(fn)) {
     result = call(fn, items, count, 1);
@@ -368,6 +394,67 @@ static zx_value method_entry(zx_value mode, zx_value arguments) {
   }
   result = call(fn, items, count, 1);
   return keep ? result : first(result);
+}
+
+static zx_value method_missing(zx_value name) {
+  char text[200];
+  copy_chars(name, text, sizeof text);
+  return fail("attempt to call method '", text, "' (a nil", " value)");
+}
+
+/* Method entries receive [object, name_text, arguments...]. The method is
+ * looked up on the object; self leads the argument list. */
+static zx_value method_entry(zx_value mode, zx_value arguments) {
+  int policy = (int)zxv_as_number(mode);
+  List list = list_of(arguments);
+  if (list.total < 2) {
+    return fail("attempt to call a ", "value", "", "");
+  }
+  zx_value object = list_item(arguments, list.fixed, 0);
+  zx_value name = list_item(arguments, list.fixed, 1);
+  zx_value fn = index_value(object, name);
+  if (is_nothing(fn)) {
+    return method_missing(name);
+  }
+  unsigned count = list.total > 2 ? list.total - 2 : 0;
+  zx_value *items = malloc((count + 1) * sizeof *items);
+  items[0] = object;
+  for (unsigned i = 0; i < count; i++) {
+    items[i + 1] = list_item(arguments, list.fixed, i + 2);
+  }
+  return method_call(policy, fn, name, items, count + 1);
+}
+
+/* The fixed form of the method entries, like call_fixed. The method is looked
+ * up once. A closure without declared parameter conversions takes self and
+ * up to two arguments directly; every other callee gets the variadic entry's
+ * call with the same self and arguments. */
+static zx_value method_fixed(zx_value code, zx_value object, zx_value name, zx_value a,
+                             zx_value b, zx_value c) {
+  unsigned value = (unsigned)zxv_as_number(code);
+  int policy = (int)(value >> 2);
+  unsigned count = value & 3u;
+  zx_value last = count == 1 ? a : count == 2 ? b : c;
+  if (count && is_kind(last, T_ARRAY) && zxv_is_pack(last)) {
+    return method_entry(zxv_number(policy), fixed_list(object, name, a, b, c, count));
+  }
+  zx_value fn = index_value(object, name);
+  if (is_nothing(fn)) {
+    return method_missing(name);
+  }
+  if (count < 3 && is_kind(fn, T_FUNCTION) && zxv_is_closure(fn) &&
+      zxv_parameter_type(fn, zxv_number(0)) < 0.0) {
+    zx_value result = count == 0   ? zxv_call1(fn, object)
+                      : count == 1 ? zxv_call2(fn, object, a)
+                                   : zxv_call3(fn, object, a, b);
+    return policy != CALL_FIRST ? result : first(result);
+  }
+  zx_value *items = malloc(4 * sizeof *items);
+  items[0] = object;
+  items[1] = a;
+  items[2] = b;
+  items[3] = c;
+  return method_call(policy, fn, name, items, count + 1);
 }
 
 /* Indexing ----------------------------------------------------------------*/
@@ -1295,4 +1382,6 @@ static void zx_module_init(void) {
   zxv_export("values", zxv_bind(values_entry, undefined()));
   zxv_export("concat", zxv_bind(concat_entry, undefined()));
   zxv_export("math_open", zxv_bind(math_open, undefined()));
+  zxv_export("call_fixed", zxv_callback(call_fixed));
+  zxv_export("method_fixed", zxv_callback(method_fixed));
 }
