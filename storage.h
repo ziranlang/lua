@@ -25,6 +25,9 @@ static unsigned lua_key_hash(zx_value key) {
   int type = (int)zxv_value_type(key);
   if (type == T_NUMBER || type == T_BOOLEAN) {
     double number = zxv_as_number(key);
+    if (number >= 0.0 && number < 4294967296.0) {
+      return (unsigned)number;
+    }
     if (!isfinite(number)) {
       return 0;
     }
@@ -79,9 +82,11 @@ static unsigned lua_hash_slot(zx_value keys, zx_value key, unsigned hash) {
   return capacity;
 }
 
-/* The one-based index is a local number, already checked for its type. */
-#define lua_dense_contains(dense, index)                                               \
-  ((index) >= 1.0 && (index) <= zxv_length(dense) && floor(index) == (index))
+/* Dense storage has at most one million slots. Check the bounds before
+ * converting so even a sparse, infinite or NaN key is safe to test. */
+#define lua_index_in_range(index, limit)                                               \
+  ((index) >= 1.0 && (index) <= (limit) && (double)(unsigned)(index) == (index))
+#define lua_dense_contains(dense, index) lua_index_in_range(index, zxv_length(dense))
 
 static zx_value lua_table_get(zx_value table, zx_value key) {
   if (!lua_is_table(table) || lua_absent(key)) {
@@ -135,7 +140,7 @@ static void lua_table_set(zx_value table, zx_value key, zx_value value) {
   }
   zx_value dense = lua_slot(table, 1);
   double size = zxv_length(dense);
-  if (index >= 1.0 && index <= 1000000.0 && floor(index) == index &&
+  if (lua_index_in_range(index, 1000000.0) &&
       (index <= size || (index == size + 1.0 && !lua_absent(value)))) {
     lua_store(dense, (unsigned)index - 1, value);
     /* Only a newly appended index can still have a sparse entry. */
@@ -205,7 +210,7 @@ static zx_value lua_table_entry(zx_value table, zx_value key) {
     int found = 0;
     if ((int)zxv_value_type(key) == T_NUMBER) {
       double index = zxv_as_number(key);
-      if (index >= 1.0 && index <= (double)length && floor(index) == index) {
+      if (lua_index_in_range(index, (double)length)) {
         at = (unsigned)index;
         found = 1;
       }

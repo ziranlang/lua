@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Check bounded Lua array indices and hash common numeric keys without
+  calling general math functions on each access.
+
 - Decode Lua byte strings as UTF-8 when passing text to other languages.
   Preserve embedded NULs and the types of non-string array and record values.
 
