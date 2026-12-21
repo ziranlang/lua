@@ -108,7 +108,7 @@ static zx_value site_callee;
 static zx_value site_name;
 static int site_method;
 
-#define SITE(fn, name, method)                                                  \
+#define SITE(fn, name, method)                                                         \
   (site_callee = (fn), site_name = (name), site_method = (method))
 
 /* The name a site gives its callee: a method's own name, or the quoted part
@@ -407,7 +407,8 @@ static zx_value call_fixed(zx_value code, zx_value fn, zx_value name, zx_value a
   int policy = (int)(value >> 2);
   unsigned count = value & 3u;
   zx_value last = count == 1 ? a : count == 2 ? b : c;
-  if (!is_kind(fn, T_FUNCTION) || (count && is_kind(last, T_ARRAY) && zxv_is_pack(last)) ||
+  if (!is_kind(fn, T_FUNCTION) ||
+      (count && is_kind(last, T_ARRAY) && zxv_is_pack(last)) ||
       (count && zxv_is_closure(fn) && zxv_parameter_type(fn, zxv_number(0)) >= 0.0)) {
     return call_entry(zxv_number(policy), fixed_list(fn, name, a, b, c, count));
   }
@@ -562,19 +563,18 @@ static zx_value index_value(zx_value object, zx_value key) {
   return index_entry(object, key, undefined());
 }
 
-/* The full read path; the name text names the expression in errors. */
+/* Keep the diagnostic buffer out of ordinary table reads. */
+static zx_value index_error(zx_value name, zx_value object) {
+  char what[256];
+  describe(name, object, what);
+  return fail("attempt to index ", what, "", "");
+}
+
+/* Keep the sequence length as a value. Taking a pointer to a double here
+ * would allocate linear memory even on a successful table lookup. */
 static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
-  /* Portable constructors may carry explicit static fields. Ordinary
-   * functions expose none of the synthesized JavaScript members. */
-  if (is_kind(object, T_FUNCTION) && is_kind(key, T_STRING)) {
-    zx_value field = zxv_function_field(object, key);
-    if (!is_nothing(field)) {
-      return field;
-    }
-  }
   for (int loop = 0; loop < 100; loop++) {
-    zx_value handler = undefined();
-    double length = 0.0;
+    zx_value handler;
     int type = type_of(object);
     if (type == T_TABLE) {
       zx_value value = zxv_table_get(object, key_of(key));
@@ -589,32 +589,43 @@ static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
       if (is_nothing(handler)) {
         return value;
       }
-    } else if (is_promise(object)) {
-      zx_value method = zxv_get(object, zxv_as_text(key));
-      return is_kind(method, T_FUNCTION) ? zxv_bind(promise_method, method) : method;
-    } else if (sequence_of(object, &length)) {
-      /* Named members (including a Buffer's own prototype) use normal ZX
-       * lookup. Only numeric element access translates the index base. */
-      if (is_kind(key, T_STRING)) {
+    } else {
+      /* Only the original function exposes portable constructor fields. */
+      if (!loop && type == T_FUNCTION && is_kind(key, T_STRING)) {
+        zx_value field = zxv_function_field(object, key);
+        if (!is_nothing(field)) {
+          return field;
+        }
+      }
+      if (is_promise(object)) {
+        zx_value method = zxv_get(object, zxv_as_text(key));
+        return is_kind(method, T_FUNCTION) ? zxv_bind(promise_method, method) : method;
+      }
+      zx_value length = zxv_sequence_length(object);
+      if (is_kind(length, T_NUMBER)) {
+        /* Named members (including a Buffer's own prototype) use normal ZX
+         * lookup. Only numeric element access translates the index base. */
+        if (is_kind(key, T_STRING)) {
+          return zxv_get(object, zxv_as_text(key));
+        }
+        return sequence_item(object, key, zxv_as_number(length));
+      }
+      if (type == T_OBJECT || (type == T_USERDATA && zxv_is_accessor(object))) {
+        if (!is_kind(key, T_STRING)) {
+          return undefined();
+        }
         return zxv_get(object, zxv_as_text(key));
       }
-      return sequence_item(object, key, length);
-    } else if (type == T_OBJECT || (type == T_USERDATA && zxv_is_accessor(object))) {
-      if (!is_kind(key, T_STRING)) {
-        return undefined();
+      if (type == T_USERDATA && !is_nothing(zxv_userdata_state(object))) {
+        if (!is_kind(key, T_STRING)) {
+          return undefined();
+        }
+        return zxv_get(zxv_userdata_state(object), zxv_as_text(key));
       }
-      return zxv_get(object, zxv_as_text(key));
-    } else if (type == T_USERDATA && !is_nothing(zxv_userdata_state(object))) {
-      if (!is_kind(key, T_STRING)) {
-        return undefined();
-      }
-      return zxv_get(zxv_userdata_state(object), zxv_as_text(key));
-    } else {
       handler = metamethod(object, "__index");
       if (is_nothing(handler)) {
-        char what[256];
-        describe(name, object, what);
-        return fail("attempt to index ", what, "", "");
+        /* A redirected lookup no longer describes the named receiver. */
+        return index_error(loop ? undefined() : name, object);
       }
     }
     if (is_kind(handler, T_FUNCTION)) {
