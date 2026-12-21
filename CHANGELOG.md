@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Return scalar results from short Lua calls directly and read dense numeric
+  indices without repeating table checks. Retain the function name when a
+  tail call to a library closure raises an argument error.
+
 - Select the compiler-owned Lua source-to-ZX01 package only when a loader
   reaches lua.compile. Use the same optional provider on every target.
 

@@ -285,6 +285,14 @@ static zx_value call_indirect(zx_value arguments, int keep, int tail) {
  * an extra forwarding frame. Tail requests also preserve all results. */
 enum { CALL_FIRST, CALL_ALL, CALL_TAIL };
 
+/* The direct calls below use the engine call instruction once. Only an
+ * array can carry a tail request or a result pack. Keep scalar results in
+ * the calling frame and resolve requests before selecting a single result. */
+static zx_value array_result(zx_value result, int policy) {
+  result = lua_finish_call(result);
+  return policy == CALL_FIRST ? first(result) : result;
+}
+
 /* The entries receive [fn, name_text, arguments...]. A short direct call
  * can read its fixed arguments from that array. Only the last expression
  * can expand to multiple values. Keep coercion and __call in call_indirect. */
@@ -322,7 +330,7 @@ static zx_value call_entry(zx_value mode, zx_value arguments) {
   SITE(fn, zxv_get(arguments, zxv_number(1)), 0);
   zx_value result;
   if (count == 0) {
-    result = zxv_call0(fn);
+    result = zxv_invoke(fn);
   } else {
     zx_value a =
         fixed ? zxv_get(arguments, zxv_number(2)) : zxv_get(pack, zxv_number(0));
@@ -330,7 +338,7 @@ static zx_value call_entry(zx_value mode, zx_value arguments) {
       a = undefined();
     }
     if (count == 1) {
-      result = zxv_call1(fn, a);
+      result = zxv_invoke(fn, a);
     } else {
       zx_value b = fixed > 1 ? zxv_get(arguments, zxv_number(3))
                              : zxv_get(pack, zxv_number(1 - fixed));
@@ -338,19 +346,18 @@ static zx_value call_entry(zx_value mode, zx_value arguments) {
         b = undefined();
       }
       if (count == 2) {
-        result = zxv_call2(fn, a, b);
+        result = zxv_invoke(fn, a, b);
       } else {
         zx_value c = fixed > 2 ? zxv_get(arguments, zxv_number(4))
                                : zxv_get(pack, zxv_number(2 - fixed));
         if (is_kind(c, T_NULL)) {
           c = undefined();
         }
-        result = zxv_call3(fn, a, b, c);
+        result = zxv_invoke(fn, a, b, c);
       }
     }
   }
-  result = lua_finish_call(result);
-  return keep || !is_kind(result, T_ARRAY) ? result : first(result);
+  return (int)zxv_value_type(result) == T_ARRAY ? array_result(result, policy) : result;
 }
 
 /* Builds a module tail request, followed by the module call boundary. The
@@ -367,12 +374,13 @@ static zx_value tail_body(zx_value arguments) {
     items[i] = list_item(arguments, list.fixed, i + 2);
   }
   fn = call_target(fn, &items, &count);
+  /* A library closure can raise an argument error before returning. */
+  SITE(fn, list.total > 1 ? list_item(arguments, list.fixed, 1) : undefined(), 0);
   if (!lua_is_function(fn)) {
     return call(fn, items, count, 0);
   }
   zx_value span = zxv_array_from(items, count);
   free(items);
-  SITE(fn, list.total > 1 ? list_item(arguments, list.fixed, 1) : undefined(), 0);
   return zxv_tail_request(fn, span);
 }
 
@@ -434,11 +442,11 @@ static zx_value call_fixed(zx_value code, zx_value fn, zx_value name, zx_value a
     c = undefined();
   }
   SITE(fn, name, 0);
-  zx_value result = count == 0   ? zxv_call0(fn)
-                    : count == 1 ? zxv_call1(fn, a)
-                    : count == 2 ? zxv_call2(fn, a, b)
-                                 : zxv_call3(fn, a, b, c);
-  return policy != CALL_FIRST || !is_kind(result, T_ARRAY) ? result : first(result);
+  zx_value result = count == 0   ? zxv_invoke(fn)
+                    : count == 1 ? zxv_invoke(fn, a)
+                    : count == 2 ? zxv_invoke(fn, a, b)
+                                 : zxv_invoke(fn, a, b, c);
+  return (int)zxv_value_type(result) == T_ARRAY ? array_result(result, policy) : result;
 }
 
 /* A method call after its lookup. ITEMS holds self and then the arguments;
@@ -518,10 +526,11 @@ static zx_value method_fixed(zx_value code, zx_value object, zx_value name, zx_v
   if (count < 3 && is_kind(fn, T_FUNCTION) && zxv_is_closure(fn) &&
       zxv_parameter_type(fn, zxv_number(0)) < 0.0) {
     SITE(fn, name, 1);
-    zx_value result = count == 0   ? zxv_call1(fn, object)
-                      : count == 1 ? zxv_call2(fn, object, a)
-                                   : zxv_call3(fn, object, a, b);
-    return policy != CALL_FIRST ? result : first(result);
+    zx_value result = count == 0   ? zxv_invoke(fn, object)
+                      : count == 1 ? zxv_invoke(fn, object, a)
+                                   : zxv_invoke(fn, object, a, b);
+    return (int)zxv_value_type(result) == T_ARRAY ? array_result(result, policy)
+                                                  : result;
   }
   zx_value *items = malloc(4 * sizeof *items);
   items[0] = object;
@@ -634,6 +643,12 @@ static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
         } else {
           value = field_lookup(object, key, at, bytes);
         }
+      } else if (is_kind(key, T_NUMBER)) {
+        /* The receiver is already a table. A hole still needs __index. */
+        double index = zxv_as_number(key);
+        zx_value dense = lua_slot(object, 1);
+        value = lua_dense_contains(dense, index) ? lua_slot(dense, (unsigned)index - 1)
+                                                 : zxv_table_get(object, key);
       } else {
         value = zxv_table_get(object, key_of(key));
       }

@@ -79,6 +79,10 @@ static unsigned lua_hash_slot(zx_value keys, zx_value key) {
   return capacity;
 }
 
+/* The one-based index is a local number, already checked for its type. */
+#define lua_dense_contains(dense, index)                                               \
+  ((index) >= 1.0 && (index) <= zxv_length(dense) && floor(index) == (index))
+
 static zx_value lua_table_get(zx_value table, zx_value key) {
   if (!lua_is_table(table) || lua_absent(key)) {
     return zxv_undefined();
@@ -86,7 +90,7 @@ static zx_value lua_table_get(zx_value table, zx_value key) {
   zx_value dense = lua_slot(table, 1);
   if ((int)zxv_value_type(key) == T_NUMBER) {
     double index = zxv_as_number(key);
-    if (index >= 1.0 && index <= zxv_length(dense) && floor(index) == index) {
+    if (lua_dense_contains(dense, index)) {
       return lua_slot(dense, (unsigned)index - 1);
     }
   }
