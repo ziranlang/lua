@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Construct the math callback table when the math family opens, so unused math
+  functions are not retained by file-scope pointer initialization.
+
 - Add the `debug` library as its own family over the engine's neutral frame
   and function reflection, and `module` in the `package` family. Both match
   LuaJIT 2.1 in their recorded cases (debug 32, environments and `module`

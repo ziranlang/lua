@@ -1533,43 +1533,43 @@ static zx_value math_randomseed(zx_value context, zx_value arguments) {
   return zxv_pack(span);
 }
 
-static const struct {
-  const char *name;
-  zx_value (*function)(zx_value, zx_value);
-} math_functions[] = {
-    {"abs", math_abs},
-    {"acos", math_acos},
-    {"asin", math_asin},
-    {"atan", math_atan},
-    {"atan2", math_atan2},
-    {"ceil", math_ceil},
-    {"cos", math_cos},
-    {"cosh", math_cosh},
-    {"deg", math_deg},
-    {"exp", math_exp},
-    {"floor", math_floor},
-    {"fmod", math_fmod},
-    {"frexp", math_frexp},
-    {"ldexp", math_ldexp},
-    {"log", math_log},
-    {"log10", math_log10},
-    {"max", math_max},
-    {"min", math_min},
-    {"modf", math_modf},
-    {"pow", math_pow},
-    {"rad", math_rad},
-    {"random", math_random},
-    {"randomseed", math_randomseed},
-    {"sin", math_sin},
-    {"sinh", math_sinh},
-    {"sqrt", math_sqrt},
-    {"tan", math_tan},
-    {"tanh", math_tanh},
-};
-
-/* Builds the family table: byte keys like every Lua library table,
- * module-bound function values, pi and huge as numbers. */
+/* Construct callback data only when the family opens, so an unused family
+ * does not retain callbacks through file-scope pointer initialization. */
 static zx_value math_table(void) {
+  const struct {
+    const char *name;
+    zx_value (*function)(zx_value, zx_value);
+  } math_functions[] = {
+      {"abs", math_abs},
+      {"acos", math_acos},
+      {"asin", math_asin},
+      {"atan", math_atan},
+      {"atan2", math_atan2},
+      {"ceil", math_ceil},
+      {"cos", math_cos},
+      {"cosh", math_cosh},
+      {"deg", math_deg},
+      {"exp", math_exp},
+      {"floor", math_floor},
+      {"fmod", math_fmod},
+      {"frexp", math_frexp},
+      {"ldexp", math_ldexp},
+      {"log", math_log},
+      {"log10", math_log10},
+      {"max", math_max},
+      {"min", math_min},
+      {"modf", math_modf},
+      {"pow", math_pow},
+      {"rad", math_rad},
+      {"random", math_random},
+      {"randomseed", math_randomseed},
+      {"sin", math_sin},
+      {"sinh", math_sinh},
+      {"sqrt", math_sqrt},
+      {"tan", math_tan},
+      {"tanh", math_tanh},
+  };
+
   zx_value table = zxv_table_new(zxv_number(30.0), zxv_number(30.0));
   math_names = zxv_table_new(zxv_number(0.0), zxv_number(30.0));
   for (size_t i = 0; i < sizeof math_functions / sizeof math_functions[0]; i++) {
