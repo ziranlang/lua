@@ -232,7 +232,9 @@ static zx_value base_type(zx_value context, zx_value arguments) {
   if (is_kind(value, T_USERDATA)) {
     char name[64];
     copy_chars(zxv_userdata_class(value), name, sizeof name);
-    return library_text(strcmp(name, "thread") ? "userdata" : "thread");
+    /* The engine's fibers carry Lua coroutines, which Lua calls threads. */
+    int thread = !strcmp(name, "thread") || !strcmp(name, "fiber");
+    return library_text(thread ? "thread" : "userdata");
   }
   char kind[64];
   const char *name = type_name(value, kind);

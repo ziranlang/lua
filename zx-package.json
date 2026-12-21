@@ -44,6 +44,10 @@
     "debug": {
       "source": "debug.c",
       "kind": "library"
+    },
+    "coroutine": {
+      "source": "coroutine.c",
+      "kind": "library"
     }
   },
   "assets": [

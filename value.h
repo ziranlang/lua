@@ -156,7 +156,8 @@ static const char *type_name(zx_value value, char *buffer) {
     return "function";
   case T_USERDATA:
     copy_chars(zxv_userdata_class(value), buffer, 64);
-    return buffer;
+    /* The engine's fibers carry Lua coroutines, which Lua calls threads. */
+    return strcmp(buffer, "fiber") ? buffer : "thread";
   default:
     return "value";
   }
