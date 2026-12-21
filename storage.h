@@ -6,18 +6,15 @@
 
 enum { LUA_STORAGE_BRAND = 1515736149, LUA_STORAGE_TABLE = 1 };
 
-static zx_value lua_slot(zx_value value, unsigned index) {
-  return zxv_get(value, zxv_number((double)index));
-}
-
-static void lua_store(zx_value value, unsigned index, zx_value item) {
-  zxv_set(value, zxv_number((double)index), item);
-}
-
-static int lua_is_table(zx_value value) {
-  return (int)zxv_value_type(value) == T_ARRAY && zxv_length(value) == 5.0 &&
-         zxv_same(lua_slot(value, 0), zxv_number(LUA_STORAGE_BRAND));
-}
+/* Keep these operations in the caller. A table lookup reads several slots,
+ * each of which would otherwise need its own image call and argument frame.
+ * The brand check takes a stable value, never an expression with effects. */
+#define lua_slot(value, index) zxv_get((value), zxv_number((double)(unsigned)(index)))
+#define lua_store(value, index, item)                                                  \
+  zxv_set((value), zxv_number((double)(unsigned)(index)), (item))
+#define lua_is_table(value)                                                            \
+  ((int)zxv_value_type(value) == T_ARRAY && zxv_length(value) == 5.0 &&                \
+   zxv_same(lua_slot(value, 0), zxv_number(LUA_STORAGE_BRAND)))
 
 static int lua_value_type(zx_value value) {
   return lua_is_table(value) ? T_TABLE : (int)zxv_value_type(value);
@@ -45,10 +42,9 @@ static unsigned lua_key_hash(zx_value key) {
   return (unsigned)fmod(zxv_value_id(key), 4294967296.0);
 }
 
-static int lua_absent(zx_value value) {
-  int type = (int)zxv_value_type(value);
-  return type == T_VOID || type == T_NULL;
-}
+/* Test both absent tags with one evaluation, including for table reads. */
+#define lua_absent(value)                                                              \
+  ((((1u << T_VOID) | (1u << T_NULL)) & (1u << (unsigned)zxv_value_type(value))) != 0)
 
 static zx_value lua_table_new(zx_value array_hint, zx_value record_hint) {
   double n = zxv_as_number(array_hint), h = zxv_as_number(record_hint);

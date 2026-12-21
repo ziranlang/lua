@@ -20,6 +20,8 @@
 - Store Lua tables, metatables, result packs and tail requests in ordinary
   module-owned arrays; compile their operations into each ZX01 image.
 
+- Inline Lua table slot reads, writes, brand checks and nil checks to avoid
+  extra function calls during indexing.
 - Skip table brand checks for scalar arguments and inspect the brand only
   when distinguishing Lua tables from ordinary arrays.
 - Compare numbers and strings using their raw value tags. Check for Lua
