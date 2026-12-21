@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `xpcall` to the base library. The message handler runs before the
+  failing frames unwind and returns its first result, extra arguments go to
+  the body, and a failing handler reports `error in error handling`.
+
 - Position operation and math argument errors at their Lua caller. Share the
   library stack metadata without a cyclic import through the library API.
 

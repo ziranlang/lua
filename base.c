@@ -2,9 +2,9 @@
  * print, rawequal, rawget, rawset, select, setmetatable, tonumber,
  * tostring, type, unpack and error. tonumber converts through the same exact
  * strtod rules as arithmetic coercion. Linked only into programs that can
- * reach one of these globals. error's position prefix, xpcall, getfenv, setfenv,
- * collectgarbage, gcinfo, newproxy and the chunk loaders follow once the
- * engine's reflection and loader builtins exist. */
+ * reach one of these globals. Error position prefixes, protected handlers, and
+ * environment and collection controls live here. newproxy and the chunk loaders
+ * follow once the engine can finalize objects and link images. */
 #include <stdint.h>
 #include <zx.h>
 #include "library.h"
@@ -596,23 +596,8 @@ static zx_value pcall_body(zx_value state, zx_value arguments) {
   return zxv_call(zx_import("./lua.c", "call_keep"), state);
 }
 
-/* pcall(f, ...): true and every result, or false and the raised value. */
-static zx_value base_pcall(zx_value context, zx_value arguments) {
-  (void)context;
-  List list = list_of(arguments);
-  zx_value function = base_any(arguments, list, 0, "pcall");
-  zx_value *items = malloc((list.total + 1) * sizeof *items);
-  if (!items) {
-    return fail("not enough memory", "", "", "");
-  }
-  items[0] = function;
-  items[1] = library_text("");
-  for (unsigned i = 1; i < list.total; i++) {
-    items[i + 1] = library_argument(arguments, list, i);
-  }
-  zx_value state = zxv_array_from(items, list.total + 1);
-  free(items);
-  zx_value outcome = zxv_protect(zxv_bind(pcall_body, state));
+/* A protected call keeps every successful result, including nil slots. */
+static zx_value base_protected_results(zx_value outcome) {
   zx_value ok = zxv_get(outcome, zxv_number(0.0));
   zx_value result = zxv_get(outcome, zxv_number(1.0));
   if (!zxv_truth(ok)) {
@@ -633,6 +618,63 @@ static zx_value base_pcall(zx_value context, zx_value arguments) {
   zx_value packed = zxv_pack(zxv_array_from(values, count + 1));
   free(values);
   return packed;
+}
+
+/* pcall(f, ...): true and every result, or false and the raised value. */
+static zx_value base_pcall(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value function = base_any(arguments, list, 0, "pcall");
+  zx_value *items = malloc((list.total + 1) * sizeof *items);
+  if (!items) {
+    return fail("not enough memory", "", "", "");
+  }
+  items[0] = function;
+  items[1] = library_text("");
+  for (unsigned i = 1; i < list.total; i++) {
+    items[i + 1] = library_argument(arguments, list, i);
+  }
+  zx_value state = zxv_array_from(items, list.total + 1);
+  free(items);
+  zx_value outcome = zxv_protect(zxv_bind(pcall_body, state));
+  return base_protected_results(outcome);
+}
+
+/* The handler uses Lua call conventions but returns only its first result.
+ * A handler failure becomes Lua's fixed error value. This nested protection
+ * unwinds handler frames while keeping the original failing body visible. */
+static zx_value xpcall_handler(zx_value handler, zx_value arguments) {
+  zx_value items[] = {handler, library_text(""), zxv_get(arguments, zxv_number(0.0))};
+  zx_value state = zxv_array_from(items, 3);
+  zx_value outcome = zxv_protect(zxv_bind(pcall_body, state));
+  if (!zxv_truth(zxv_get(outcome, zxv_number(0.0)))) {
+    return library_text("error in error handling");
+  }
+  return first(zxv_get(outcome, zxv_number(1.0)));
+}
+
+/* xpcall(f, handler, ...): the handler observes the failing Lua frames. */
+static zx_value base_xpcall(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value function = base_any(arguments, list, 0, "xpcall");
+  zx_value handler = library_argument(arguments, list, 1);
+  if (!is_kind(handler, T_FUNCTION)) {
+    return library_type_error(arguments, list, 1, "xpcall", "function");
+  }
+  zx_value *items = malloc(list.total * sizeof *items);
+  if (!items) {
+    return fail("not enough memory", "", "", "");
+  }
+  items[0] = function;
+  items[1] = library_text("");
+  for (unsigned i = 2; i < list.total; i++) {
+    items[i] = library_argument(arguments, list, i);
+  }
+  zx_value state = zxv_array_from(items, list.total);
+  free(items);
+  return base_protected_results(
+      zxv_handle_call(zxv_bind(pcall_body, state), zxv_bind(xpcall_handler, handler)));
 }
 
 /* The names each chunk prologue has bound, once per state: a later chunk
@@ -707,4 +749,5 @@ static void zx_module_init(void) {
   zxv_export("tostring", zxv_bind(base_tostring, undefined()));
   zxv_export("type", zxv_bind(base_type, undefined()));
   zxv_export("unpack", zxv_bind(base_unpack, undefined()));
+  zxv_export("xpcall", zxv_bind(base_xpcall, undefined()));
 }

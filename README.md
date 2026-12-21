@@ -99,7 +99,14 @@ runs a full collection and reports true, and `stop` and `restart` turn
 collection at allocation safepoints off and on. The engine's collector has
 no pacing parameters, so `setpause` and `setstepmul` keep and report
 theirs with LuaJIT's defaults. `gcinfo` is the estimate in whole KiB.
-`xpcall` waits for the engine's handler-protected call.
+`xpcall` runs its message handler before the failing frames unwind, keeps
+only the handler's first result, and reports `"error in error handling"` if
+the handler raises. Successful calls preserve every result, including nil
+slots. Extra arguments are forwarded to the body, as LuaJIT allows.
+The adapter uses the neutral `HANDLE_CALL` operation in the shared C engine.
+The web TypeScript executor raises `SharedEngineRequired` before running the
+body; full web support awaits migration to the shared C engine. Web packages
+already using the C Wasm executor use the same operation as native hosts.
 
 `table` is Lua 5.1's table library with raw reads and writes: concat,
 insert, remove, sort, maxn and the compatibility entries foreach,
