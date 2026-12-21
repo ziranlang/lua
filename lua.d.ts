@@ -48,3 +48,11 @@ export declare function for_number(...args: any[]): any;
 export declare function pack(...args: any[]): any;
 
 export declare function closure(...args: any[]): any;
+
+export declare function foreign_table(value: any): boolean;
+
+export declare function foreign_get(value: any, key: any): any;
+
+export declare function foreign_has(value: any, key: any): boolean;
+
+export declare function foreign_set(value: any, key: any, item: any): any;

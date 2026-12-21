@@ -1547,11 +1547,75 @@ static zx_value closure_entry(zx_value function, zx_value environment) {
   return function;
 }
 
+/* Foreign callers see one result, decoded text and an ordinary callable.
+ * Lua result packs and tail requests stay inside this module boundary. */
+static zx_value foreign_value(zx_value value);
+
+static zx_value foreign_call(zx_value function, zx_value arguments) {
+  unsigned count = (unsigned)zxv_length(arguments);
+  zx_value values = zxv_array();
+  for (unsigned i = 0; i < count; i++) {
+    lua_store(values, i, lua_as_bytes(lua_slot(arguments, i)));
+  }
+  return foreign_value(first(lua_invoke(function, values)));
+}
+
+static zx_value foreign_value(zx_value value) {
+  if (is_kind(value, T_STRING) && zxv_is_bytes(value)) {
+    return zxv_to_string(value);
+  }
+  if (is_kind(value, T_FUNCTION)) {
+    zx_value key = zxv_string("[[ziran/lua:foreign]]");
+    zx_value wrapper = zxv_get(value, key);
+    if (!is_kind(wrapper, T_FUNCTION)) {
+      wrapper = zxv_bind(foreign_call, value);
+      zxv_set(value, key, wrapper);
+    }
+    return wrapper;
+  }
+  return value;
+}
+
+static zx_value foreign_table(zx_value object) {
+  return zxv_boolean(lua_is_table(object));
+}
+
+static zx_value foreign_key(zx_value key) {
+  return is_kind(key, T_NUMBER) ? zxv_number(zxv_as_number(key) + 1.0) : key_of(key);
+}
+
+static zx_value foreign_read(zx_value object, zx_value key) {
+  zx_value value = lua_table_get(object, foreign_key(key));
+  /* Only a missing field exposes the sequence border. Zero and false
+   * remain explicit own properties. */
+  if (is_nothing(value) && zxv_same(key, zxv_string("length"))) {
+    return zxv_number(lua_table_length(object));
+  }
+  return value;
+}
+
+static zx_value foreign_get(zx_value object, zx_value key) {
+  return foreign_value(foreign_read(object, key));
+}
+
+static zx_value foreign_has(zx_value object, zx_value key) {
+  return zxv_boolean(!is_nothing(foreign_read(object, key)));
+}
+
+static zx_value foreign_set(zx_value object, zx_value key, zx_value value) {
+  lua_table_set(object, foreign_key(key), lua_as_bytes(value));
+  return value;
+}
+
 static void zx_module_init(void) {
   field_hints = zxv_array();
   for (unsigned i = FIELD_RECENT; i < FIELD_RECENT + 2 * SHORT_FIELD; i++) {
     lua_store(field_hints, i, zxv_number(0.0));
   }
+  zxv_export("foreign_table", zxv_callback(foreign_table));
+  zxv_export("foreign_get", zxv_callback(foreign_get));
+  zxv_export("foreign_has", zxv_callback(foreign_has));
+  zxv_export("foreign_set", zxv_callback(foreign_set));
   zxv_export("for_number", zxv_callback(for_number));
   zxv_export("index", zxv_callback(index_entry));
   zxv_export("set_index", zxv_callback(set_index_entry));

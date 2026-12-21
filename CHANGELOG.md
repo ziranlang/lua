@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Adapt foreign table access and callable exports inside the Lua module,
+  selecting one result, resolving tail requests and decoding byte text.
+
 - Reuse the two most recent field lookup offsets for each short name length.
   Validate the name and live table key on every read, including after a resize.
 
