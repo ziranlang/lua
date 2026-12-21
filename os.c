@@ -1,0 +1,728 @@
+/* The Lua os library as a ziran/lua standard library family. Calendar
+ * arithmetic, formatting and daylight-saving resolution are portable over
+ * the ziran/time calendar core; the zone's facts at an instant (fields,
+ * daylight flag, offset and abbreviation), the environment, commands, exit,
+ * file names and the locale come from the explicit host natives of
+ * ziran/host. A runtime without them (a guest) gets only clock, date,
+ * difftime and time, reading local time through the engine's local-time
+ * builtin, whose daylight flag and zone are unknown. */
+#include <stdint.h>
+#include <time.h>
+#include <zx.h>
+#include "../time/gregorian.h"
+#include "library.h"
+
+/* Arguments ---------------------------------------------------------------*/
+
+/* luaL_checkstring: a string, or a number in its %.14g text, as bytes. */
+static zx_value os_string(zx_value arguments, List list, unsigned index,
+                          const char *function) {
+  zx_value value = library_argument(arguments, list, index);
+  if (is_kind(value, T_STRING)) {
+    return zxv_as_bytes(value);
+  }
+  if (is_kind(value, T_NUMBER)) {
+    char digits[40];
+    format_number(zxv_as_number(value), digits);
+    return library_text(digits);
+  }
+  library_type_error(arguments, list, index, function, "string");
+  return undefined();
+}
+
+/* Like library_check_number with a default for a missing or nil value. */
+static double os_optional_number(zx_value arguments, List list, unsigned index,
+                                 double fallback, const char *function) {
+  if (library_is_nil(library_argument(arguments, list, index))) {
+    return fallback;
+  }
+  return library_check_number(arguments, list, index, function);
+}
+
+/* The C conversion of a number to time_t or int: truncation toward zero,
+ * with x86's INT64_MIN for values that do not fit. */
+static long long os_truncate(double number) {
+  if (!(number > -9223372036854775808.0 && number < 9223372036854775808.0)) {
+    return INT64_MIN;
+  }
+  return (long long)number;
+}
+
+/* That value on to int, as (int) of a lua_Integer keeps it: the low 32
+ * bits read as two's complement, spelled out so the conversion is defined. */
+static double os_int(double number) {
+  uint32_t low = (uint32_t)(uint64_t)os_truncate(number);
+  return low < 2147483648u ? (double)low : (double)low - 4294967296.0;
+}
+
+/* Host results arrive as a value or [errno, strerror text]. */
+static int os_failed(zx_value result) {
+  return is_kind(result, T_ARRAY);
+}
+
+/* nil, "name: message", errno: the result of a failed file operation. */
+static zx_value os_file_failure(zx_value name, zx_value failure) {
+  zx_value items[3] = {undefined(),
+                       zxv_concat(zxv_concat(name, library_text(": ")),
+                                  zxv_as_bytes(zxv_get(failure, zxv_number(1.0)))),
+                       zxv_get(failure, zxv_number(0.0))};
+  return library_values(items, 3);
+}
+
+/* Calendar fields ---------------------------------------------------------*/
+
+typedef struct {
+  double year;
+  int month, day, hour, minute, second, weekday, yearday, dst;
+  double offset; /* seconds east of UTC */
+  zx_value zone;
+} OsTime;
+
+static double os_now(void) {
+  return floor(zxv_now() / 1000.0);
+}
+
+/* The engine's local-time range, in seconds from the epoch. */
+static int os_local_range(double seconds) {
+  return seconds >= -8640000000000.0 && seconds <= 8640000000000.0;
+}
+
+static int os_host;
+static zx_value os_localtime_native;
+
+/* A broken-down field from the host or the engine: a whole number in int's
+ * range, as struct tm holds it. */
+static int os_tm_field(zx_value value) {
+  double number = zxv_as_number(value);
+  if (!(number >= -2147483648.0 && number <= 2147483647.0 && number == floor(number))) {
+    fail("local time gave an invalid date field", "", "", "");
+  }
+  return (int)number;
+}
+
+/* The zone's facts at an instant; dst is 1, 0 or -1 when unknown. Returns
+ * 0 when the host cannot represent the time. */
+static int os_local(double seconds, OsTime *t) {
+  if (os_host) {
+    zx_value fields = zxv_call1(os_localtime_native, zxv_number(seconds));
+    if (!is_kind(fields, T_ARRAY)) {
+      return 0;
+    }
+    t->year = zxv_as_number(zxv_get(fields, zxv_number(0.0)));
+    t->month = os_tm_field(zxv_get(fields, zxv_number(1.0)));
+    t->day = os_tm_field(zxv_get(fields, zxv_number(2.0)));
+    t->hour = os_tm_field(zxv_get(fields, zxv_number(3.0)));
+    t->minute = os_tm_field(zxv_get(fields, zxv_number(4.0)));
+    t->second = os_tm_field(zxv_get(fields, zxv_number(5.0)));
+    t->dst = os_tm_field(zxv_get(fields, zxv_number(6.0)));
+    t->offset = zxv_as_number(zxv_get(fields, zxv_number(7.0)));
+    t->zone = zxv_get(fields, zxv_number(8.0));
+    return 1;
+  }
+  if (!os_local_range(seconds)) {
+    return 0;
+  }
+  zx_value local = zxv_local_time(seconds);
+  t->year = zxv_as_number(zxv_get(local, zxv_string("year")));
+  t->month = os_tm_field(zxv_get(local, zxv_string("month")));
+  t->day = os_tm_field(zxv_get(local, zxv_string("day")));
+  t->hour = os_tm_field(zxv_get(local, zxv_string("hour")));
+  t->minute = os_tm_field(zxv_get(local, zxv_string("minute")));
+  t->second = os_tm_field(zxv_get(local, zxv_string("second")));
+  t->dst = -1;
+  t->offset = -60.0 * zxv_as_number(zxv_get(local, zxv_string("offset")));
+  t->zone = library_text("");
+  return 1;
+}
+
+static double os_local_offset(double seconds) {
+  OsTime t;
+  return os_local(seconds, &t) ? t.offset : 0.0;
+}
+
+static void os_fill_derived(OsTime *t) {
+  double days = ziran_days_from_civil(t->year, t->month, (double)t->day);
+  t->weekday = ziran_days_weekday(days);
+  t->yearday = (int)(days - ziran_days_from_civil(t->year, 1, 1.0));
+}
+
+/* gmtime or localtime of whole seconds; 0 when C cannot represent it. */
+static int os_breakdown(double seconds, int utc, OsTime *t) {
+  if (utc) {
+    /* The quotient can round across a day boundary beyond 2^53; the exact
+       remainder settles the day. */
+    double days = floor(seconds / 86400.0);
+    double remainder = seconds - days * 86400.0;
+    if (remainder < 0) {
+      days -= 1.0;
+      remainder += 86400.0;
+    } else if (remainder >= 86400.0) {
+      days += 1.0;
+      remainder -= 86400.0;
+    }
+    int rest = (int)remainder;
+    ziran_civil_from_days(days, &t->year, &t->month, &t->day);
+    t->hour = rest / 3600;
+    t->minute = rest / 60 % 60;
+    t->second = rest % 60;
+    t->dst = 0;
+    t->offset = 0.0;
+    t->zone = zxv_string("GMT");
+  } else if (!os_local(seconds, t)) {
+    return 0;
+  }
+  if (!(t->year - 1900.0 >= -2147483648.0 && t->year - 1900.0 <= 2147483647.0)) {
+    return 0;
+  }
+  os_fill_derived(t);
+  return 1;
+}
+
+/* mktime: local wall-clock fields to seconds. Fields may overflow and
+ * normalize. Like the C library, the search starts from the previous
+ * result's offset, so a repeated wall time resolves as it does there, and
+ * a requested daylight flag takes that flag's offset. Returns 0 when the
+ * time is out of range. */
+static double os_guess_offset;
+
+static int os_mktime(double year, double month, double day, double hour, double minute,
+                     double second, int dst, double *out) {
+  double years = floor(month / 12.0);
+  int index = (int)(month - years * 12.0);
+  /* The time of day first, exactly, then one addition: summed left to right,
+     each step could round once the total passes 2^53, as C's integer
+     time_t never does. */
+  double clock_seconds = hour * 3600.0 + minute * 60.0 + second;
+  double wall =
+      (ziran_days_from_civil(year + years, index + 1, 1.0) + day - 1.0) * 86400.0 +
+      clock_seconds;
+  if (!(wall > -9e18 && wall < 9e18) ||
+      (!os_host &&
+       (!os_local_range(wall - 172800.0) || !os_local_range(wall + 172800.0)))) {
+    return 0;
+  }
+  double instant = wall - os_guess_offset;
+  for (int step = 0; step < 6; step++) {
+    double next = wall - os_local_offset(instant);
+    if (next == instant) {
+      break;
+    }
+    instant = next;
+  }
+  OsTime facts;
+  if (dst >= 0 && os_local(instant, &facts) && facts.dst >= 0 &&
+      (facts.dst != dst || wall - facts.offset != instant)) {
+    /* A requested flag reads the wall time with that flag's offset: this
+       instant's when it has the flag, else the nearest one's within a year. */
+    if (facts.dst == dst) {
+      instant = wall - facts.offset;
+    } else {
+      for (int week = 1; week <= 53; week++) {
+        int found = 0;
+        for (int sign = -1; sign <= 1 && !found; sign += 2) {
+          OsTime other;
+          if (os_local(instant + sign * week * 604800.0, &other) && other.dst == dst) {
+            instant = wall - other.offset;
+            found = 1;
+          }
+        }
+        if (found) {
+          break;
+        }
+      }
+    }
+  }
+  /* The C library keeps the offset this result was read with. */
+  os_guess_offset = wall - instant;
+  *out = instant;
+  return 1;
+}
+
+/* strftime ----------------------------------------------------------------*/
+
+/* The most bytes one conversion writes: %c with an 11-character year is 31,
+ * and %Z copies at most 63. */
+#define OS_CONVERSION_MAX 96
+
+static const char *const os_days[7] = {"Sunday",   "Monday", "Tuesday", "Wednesday",
+                                       "Thursday", "Friday", "Saturday"};
+static const char *const os_months[12] = {
+    "January", "February", "March",     "April",   "May",      "June",
+    "July",    "August",   "September", "October", "November", "December"};
+
+static size_t os_put(char *out, size_t at, const char *text) {
+  while (*text) {
+    out[at++] = *text++;
+  }
+  return at;
+}
+
+static size_t os_put3(char *out, size_t at, const char *text) {
+  for (int i = 0; i < 3; i++) {
+    out[at++] = text[i];
+  }
+  return at;
+}
+
+/* A decimal number padded to WIDTH with PAD ('0', ' ' or none). Callers pass
+ * whole numbers below 2^63 in magnitude; their digits come from integer
+ * arithmetic, exact also above 2^53 (%s of a far time). */
+static size_t os_number(char *out, size_t at, double value, int width, char pad) {
+  char digits[24];
+  int negative = value < 0;
+  double magnitude = negative ? -value : value;
+  if (!(magnitude < 9223372036854775808.0 && magnitude == floor(magnitude))) {
+    fail("date field out of range", "", "", "");
+  }
+  unsigned long long whole = (unsigned long long)magnitude;
+  unsigned count = 0;
+  do {
+    digits[count++] = (char)('0' + (int)(whole % 10));
+    whole /= 10;
+  } while (whole);
+  if (negative) {
+    out[at++] = '-';
+  }
+  for (int i = (int)count + negative; pad && i < width; i++) {
+    out[at++] = pad;
+  }
+  while (count) {
+    out[at++] = digits[--count];
+  }
+  return at;
+}
+
+/* ISO 8601 week-based year and week of the date. */
+static void os_iso_week(const OsTime *t, double *year, int *week) {
+  int monday = (t->weekday + 6) % 7;
+  double days_this = ziran_days_from_civil(t->year, 1, 1.0);
+  double thursday =
+      ziran_days_from_civil(t->year, t->month, (double)t->day) - monday + 3;
+  *year = t->year;
+  if (thursday < days_this) {
+    *year = t->year - 1;
+  } else if (thursday >= ziran_days_from_civil(t->year + 1, 1, 1.0)) {
+    *year = t->year + 1;
+  }
+  *week = (int)((thursday - ziran_days_from_civil(*year, 1, 1.0)) / 7.0) + 1;
+}
+
+/* One conversion of the C library's strftime in the C locale, as Lua 5.1
+ * calls it for each "%x" in turn; an unknown conversion stays literal. */
+static size_t os_conversion(char *out, size_t at, char spec, const OsTime *t,
+                            double seconds, int utc) {
+  int hour12 = t->hour % 12 ? t->hour % 12 : 12;
+  double iso_year;
+  int iso_week;
+  switch (spec) {
+  case 'a':
+    return os_put3(out, at, os_days[t->weekday]);
+  case 'A':
+    return os_put(out, at, os_days[t->weekday]);
+  case 'b':
+  case 'h':
+    return os_put3(out, at, os_months[t->month - 1]);
+  case 'B':
+    return os_put(out, at, os_months[t->month - 1]);
+  case 'c':
+    at = os_conversion(out, at, 'a', t, seconds, utc);
+    out[at++] = ' ';
+    at = os_conversion(out, at, 'b', t, seconds, utc);
+    out[at++] = ' ';
+    at = os_number(out, at, t->day, 2, ' ');
+    out[at++] = ' ';
+    at = os_conversion(out, at, 'T', t, seconds, utc);
+    out[at++] = ' ';
+    return os_number(out, at, t->year, 1, 0);
+  case 'C':
+    return os_number(out, at, floor(t->year / 100.0), 2, '0');
+  case 'd':
+    return os_number(out, at, t->day, 2, '0');
+  case 'D':
+  case 'x':
+    at = os_number(out, at, t->month, 2, '0');
+    out[at++] = '/';
+    at = os_number(out, at, t->day, 2, '0');
+    out[at++] = '/';
+    return os_number(out, at, t->year - floor(t->year / 100.0) * 100.0, 2, '0');
+  case 'e':
+    return os_number(out, at, t->day, 2, ' ');
+  case 'F':
+    at = os_number(out, at, t->year, 1, 0);
+    out[at++] = '-';
+    at = os_number(out, at, t->month, 2, '0');
+    out[at++] = '-';
+    return os_number(out, at, t->day, 2, '0');
+  case 'g':
+  case 'G':
+    os_iso_week(t, &iso_year, &iso_week);
+    return spec == 'G'
+               ? os_number(out, at, iso_year, 1, 0)
+               : os_number(out, at, iso_year - floor(iso_year / 100.0) * 100.0, 2, '0');
+  case 'H':
+    return os_number(out, at, t->hour, 2, '0');
+  case 'I':
+    return os_number(out, at, hour12, 2, '0');
+  case 'j':
+    return os_number(out, at, t->yearday + 1, 3, '0');
+  case 'k':
+    return os_number(out, at, t->hour, 2, ' ');
+  case 'l':
+    return os_number(out, at, hour12, 2, ' ');
+  case 'm':
+    return os_number(out, at, t->month, 2, '0');
+  case 'M':
+    return os_number(out, at, t->minute, 2, '0');
+  case 'n':
+    out[at++] = '\n';
+    return at;
+  case 'p':
+    return os_put(out, at, t->hour < 12 ? "AM" : "PM");
+  case 'P':
+    return os_put(out, at, t->hour < 12 ? "am" : "pm");
+  case 'r':
+    at = os_number(out, at, hour12, 2, '0');
+    out[at++] = ':';
+    at = os_number(out, at, t->minute, 2, '0');
+    out[at++] = ':';
+    at = os_number(out, at, t->second, 2, '0');
+    out[at++] = ' ';
+    return os_put(out, at, t->hour < 12 ? "AM" : "PM");
+  case 'R':
+    at = os_number(out, at, t->hour, 2, '0');
+    out[at++] = ':';
+    return os_number(out, at, t->minute, 2, '0');
+  case 's': {
+    /* mktime of the fields, so UTC fields read as local standard time,
+       since gmtime's daylight flag is 0. */
+    double local = seconds;
+    if (utc && !os_mktime(t->year, t->month - 1, t->day, t->hour, t->minute, t->second,
+                          0, &local)) {
+      return at;
+    }
+    return os_number(out, at, local, 1, 0);
+  }
+  case 'S':
+    return os_number(out, at, t->second, 2, '0');
+  case 't':
+    out[at++] = '\t';
+    return at;
+  case 'T':
+  case 'X':
+    at = os_number(out, at, t->hour, 2, '0');
+    out[at++] = ':';
+    at = os_number(out, at, t->minute, 2, '0');
+    out[at++] = ':';
+    return os_number(out, at, t->second, 2, '0');
+  case 'u':
+    return os_number(out, at, t->weekday ? t->weekday : 7, 1, 0);
+  case 'U':
+    return os_number(out, at, (t->yearday + 7 - t->weekday) / 7, 2, '0');
+  case 'V':
+    os_iso_week(t, &iso_year, &iso_week);
+    return os_number(out, at, iso_week, 2, '0');
+  case 'w':
+    return os_number(out, at, t->weekday, 1, 0);
+  case 'W':
+    return os_number(out, at, (t->yearday + 7 - (t->weekday + 6) % 7) / 7, 2, '0');
+  case 'y':
+    return os_number(out, at, t->year - floor(t->year / 100.0) * 100.0, 2, '0');
+  case 'Y':
+    return os_number(out, at, t->year, 1, 0);
+  case 'z': {
+    double minutes = floor((t->offset < 0 ? -t->offset : t->offset) / 60.0);
+    out[at++] = t->offset < 0 ? '-' : '+';
+    at = os_number(out, at, floor(minutes / 60.0), 2, '0');
+    return os_number(out, at, minutes - floor(minutes / 60.0) * 60.0, 2, '0');
+  }
+  case 'Z': {
+    unsigned length = copy_chars(t->zone, out + at, 64);
+    return at + length;
+  }
+  case '%':
+    out[at++] = '%';
+    return at;
+  default:
+    out[at++] = '%';
+    out[at++] = spec;
+    return at;
+  }
+}
+
+/* Functions ---------------------------------------------------------------*/
+
+static zx_value os_clock(zx_value context, zx_value arguments) {
+  (void)context;
+  (void)arguments;
+  return zxv_number((double)clock() / (double)CLOCKS_PER_SEC);
+}
+
+static void os_set(zx_value table, const char *key, zx_value value) {
+  zxv_table_set(table, key_of(zxv_string(key)), value);
+}
+
+/* os.date([format [, time]]): "!" selects UTC, "*t" a field table; other
+ * text formats each "%x" in the C locale. An unrepresentable date is nil. */
+static zx_value os_date(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value format = library_is_nil(library_argument(arguments, list, 0))
+                        ? library_text("%c")
+                        : os_string(arguments, list, 0, "date");
+  double seconds =
+      library_is_nil(library_argument(arguments, list, 1))
+          ? os_now()
+          : (double)os_truncate(library_check_number(arguments, list, 1, "date"));
+  char *spec = zxv_utf8(format);
+  if (!spec) {
+    return fail("not enough memory", "", "", "");
+  }
+  size_t length = strlen(spec);
+  int utc = spec[0] == '!';
+  OsTime t;
+  if (!os_breakdown(seconds, utc, &t)) {
+    free(spec);
+    return undefined();
+  }
+  if (!strcmp(spec + utc, "*t")) {
+    free(spec);
+    zx_value table = zxv_table_new(zxv_number(0.0), zxv_number(9.0));
+    os_set(table, "sec", zxv_number(t.second));
+    os_set(table, "min", zxv_number(t.minute));
+    os_set(table, "hour", zxv_number(t.hour));
+    os_set(table, "day", zxv_number(t.day));
+    os_set(table, "month", zxv_number(t.month));
+    os_set(table, "year", zxv_number(t.year));
+    os_set(table, "wday", zxv_number(t.weekday + 1));
+    os_set(table, "yday", zxv_number(t.yearday + 1));
+    if (t.dst >= 0) {
+      os_set(table, "isdst", zxv_boolean(t.dst));
+    }
+    return table;
+  }
+  /* Each format byte writes at most OS_CONVERSION_MAX bytes, so the
+   * output needs length * OS_CONVERSION_MAX + 1; size that before
+   * allocating, and keep every write inside it. */
+  if (length > (SIZE_MAX - 1) / OS_CONVERSION_MAX) {
+    free(spec);
+    return fail("date format too long", "", "", "");
+  }
+  size_t size = length * OS_CONVERSION_MAX + 1;
+  char *out = malloc(size);
+  if (!out) {
+    free(spec);
+    return fail("not enough memory", "", "", "");
+  }
+  size_t at = 0;
+  for (size_t i = utc; i < length; i++) {
+    if (size - 1 - at < OS_CONVERSION_MAX) {
+      free(out);
+      free(spec);
+      return fail("date format too long", "", "", "");
+    }
+    if (spec[i] != '%' || i + 1 == length) {
+      out[at++] = spec[i];
+    } else {
+      at = os_conversion(out, at, spec[++i], &t, seconds, utc);
+    }
+  }
+  out[at] = 0;
+  zx_value result = library_bytes(out, at);
+  free(out);
+  free(spec);
+  return result;
+}
+
+/* lua_getfield through metamethods, then lua_isnumber and the C int cast. */
+static zx_value os_index;
+
+static int os_field(zx_value table, const char *key, int fallback, double *out) {
+  zx_value value = zxv_call3(os_index, table, zxv_string(key), undefined());
+  double number;
+  if (is_kind(value, T_NUMBER)) {
+    number = zxv_as_number(value);
+  } else if (!is_kind(value, T_STRING) || !lua_string_number(value, &number)) {
+    if (fallback < 0) {
+      char text[96];
+      unsigned at = library_write(text, 0, sizeof text, "field '");
+      at = library_write(text, at, sizeof text, key);
+      library_write(text, at, sizeof text, "' missing in date table");
+      fail(text, "", "", "");
+    }
+    *out = fallback;
+    return 1;
+  }
+  *out = os_int(number);
+  return 1;
+}
+
+static zx_value os_time(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value table = library_argument(arguments, list, 0);
+  if (library_is_nil(table)) {
+    return zxv_number(os_now());
+  }
+  if (!is_kind(table, T_TABLE)) {
+    return library_type_error(arguments, list, 0, "time", "table");
+  }
+  double second, minute, hour, day, month, year;
+  os_field(table, "sec", 0, &second);
+  os_field(table, "min", 0, &minute);
+  os_field(table, "hour", 12, &hour);
+  os_field(table, "day", -1, &day);
+  os_field(table, "month", -1, &month);
+  os_field(table, "year", -1, &year);
+  zx_value dst = zxv_call3(os_index, table, zxv_string("isdst"), undefined());
+  double instant;
+  if (!os_mktime(year, month - 1.0, day, hour, minute, second,
+                 library_is_nil(dst) ? -1 : zxv_truth(dst), &instant) ||
+      instant == -1.0) {
+    return undefined();
+  }
+  return zxv_number(instant);
+}
+
+static zx_value os_difftime(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  double later =
+      (double)os_truncate(library_check_number(arguments, list, 0, "difftime"));
+  double earlier =
+      (double)os_truncate(os_optional_number(arguments, list, 1, 0.0, "difftime"));
+  return zxv_number(later - earlier);
+}
+
+static zx_value os_getenv(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value name = os_string(arguments, list, 0, "getenv");
+  return zxv_call1(zxv_native("host.getenv"), name);
+}
+
+static zx_value os_execute(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value command = library_is_nil(library_argument(arguments, list, 0))
+                         ? zxv_null()
+                         : os_string(arguments, list, 0, "execute");
+  return zxv_call1(zxv_native("host.system"), command);
+}
+
+/* LuaJIT's extension takes true and false for success and failure. */
+static zx_value os_exit(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value code = library_argument(arguments, list, 0);
+  double status;
+  if (is_kind(code, T_BOOLEAN)) {
+    status = zxv_truth(code) ? 0.0 : 1.0;
+  } else {
+    status = os_int(os_optional_number(arguments, list, 0, 0.0, "exit"));
+  }
+  return zxv_call1(zxv_native("host.exit"), zxv_number(status));
+}
+
+static zx_value os_remove(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value name = os_string(arguments, list, 0, "remove");
+  zx_value result = zxv_call1(zxv_native("host.remove"), name);
+  return os_failed(result) ? os_file_failure(name, result) : zxv_boolean(1);
+}
+
+static zx_value os_rename(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value from = os_string(arguments, list, 0, "rename");
+  zx_value to = os_string(arguments, list, 1, "rename");
+  zx_value result = zxv_call2(zxv_native("host.rename"), from, to);
+  return os_failed(result) ? os_file_failure(from, result) : zxv_boolean(1);
+}
+
+static zx_value os_tmpname(zx_value context, zx_value arguments) {
+  (void)context;
+  (void)arguments;
+  zx_value name = zxv_call0(zxv_native("host.tmpnam"));
+  if (library_is_nil(name)) {
+    return fail("unable to generate a unique filename", "", "", "");
+  }
+  return name;
+}
+
+/* The locale is checked before the category, as luaL_optstring runs first. */
+static zx_value os_setlocale(zx_value context, zx_value arguments) {
+  (void)context;
+  static const char *const categories[] = {"all",      "collate", "ctype",
+                                           "monetary", "numeric", "time"};
+  List list = list_of(arguments);
+  zx_value locale = library_is_nil(library_argument(arguments, list, 0))
+                        ? zxv_null()
+                        : os_string(arguments, list, 0, "setlocale");
+  zx_value category = library_is_nil(library_argument(arguments, list, 1))
+                          ? library_text("all")
+                          : os_string(arguments, list, 1, "setlocale");
+  char name[64];
+  copy_chars(category, name, sizeof name);
+  int known = 0;
+  for (unsigned i = 0; i < sizeof categories / sizeof categories[0]; i++) {
+    known |= !strcmp(name, categories[i]) && zxv_length(category) == strlen(name);
+  }
+  if (!known) {
+    char message[96];
+    unsigned at = library_write(message, 0, sizeof message, "invalid option '");
+    at = library_write(message, at, sizeof message, name);
+    library_write(message, at, sizeof message, "'");
+    return library_argument_error(1, "setlocale", message);
+  }
+  return zxv_call2(zxv_native("host.setlocale"), library_text(name), locale);
+}
+
+static const LuaLibraryEntry os_functions[] = {
+    {"clock", os_clock},     {"date", os_date},       {"difftime", os_difftime},
+    {"execute", os_execute}, {"exit", os_exit},       {"getenv", os_getenv},
+    {"remove", os_remove},   {"rename", os_rename},   {"setlocale", os_setlocale},
+    {"time", os_time},       {"tmpname", os_tmpname},
+};
+
+/* A guest keeps the clock and calendar functions only. */
+static const LuaLibraryEntry os_guest_functions[] = {
+    {"clock", os_clock},
+    {"date", os_date},
+    {"difftime", os_difftime},
+    {"time", os_time},
+};
+
+static zx_value os_probe(zx_value context, zx_value arguments) {
+  (void)context;
+  (void)arguments;
+  return zxv_native("host.getenv");
+}
+
+static int os_bound;
+
+static zx_value os_open(zx_value context, zx_value arguments) {
+  (void)context;
+  zx_value environment = library_opening(arguments, os_bound);
+  if (is_nothing(environment)) {
+    return undefined();
+  }
+  os_index = zx_import("./lua.c", "index");
+  os_host =
+      zxv_truth(zxv_get(zxv_protect(zxv_bind(os_probe, undefined())), zxv_number(0.0)));
+  if (os_host) {
+    os_localtime_native = zxv_native("host.localtime");
+  }
+  zx_value table =
+      os_host
+          ? library_table(os_functions, sizeof os_functions / sizeof os_functions[0])
+          : library_table(os_guest_functions,
+                          sizeof os_guest_functions / sizeof os_guest_functions[0]);
+  library_register(environment, "os", table);
+  os_bound = 1;
+  return table;
+}
+
+static void zx_module_init(void) {
+  zxv_export("open", zxv_bind(os_open, undefined()));
+}

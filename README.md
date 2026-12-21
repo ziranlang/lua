@@ -38,6 +38,26 @@ number arguments read them directly. `tohex(x, n)` writes
 `|n|` digits (8 by default, at most 254) in uppercase when `n` is
 negative.
 
+`os` formats dates in the C locale one conversion at a time, as Lua 5.1
+does, so `%-d` and `%Ec` stay literal. Calendar arithmetic, `os.time` field
+normalization and daylight-saving resolution live here over the
+`ziran/time` calendar core. As in the C library, a repeated wall time
+resolves with the offset of the previous result, and a requested `isdst`
+reads the wall time with that flag's offset. The zone's facts at an instant
+come from `host.localtime`. The environment, commands, exit, file names
+and the locale use the other `ziran/host` C library natives. Without them,
+as in a guest, `os` keeps `clock`, `date`, `difftime` and `time` over the
+engine's local-time builtin, whose daylight flag and zone are unknown, so
+`os.date("*t")` has no `isdst` field there.
+
+`io` wraps the host's C streams: files are the host's stream userdata with
+the family's metatable, whose methods live in the metatable itself. Formats
+may omit the leading `*`, and `L` keeps the newline, as LuaJIT allows. A read
+count converts as in Lua 5.1, to `ptrdiff_t` and then `size_t`: zero tests
+for end of file, and a negative, NaN, infinite or out-of-range count reads
+to the end, where LuaJIT fails with "not enough memory". `setvbuf` sizes
+and `seek` offsets take the same C conversion. A guest has no `io` library.
+
 ## Number parsing
 
 `lua_string_number` in `value.h` is Lua's one string-to-number conversion:

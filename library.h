@@ -4,6 +4,7 @@
  * opened by the chunk prologue next to the math family. */
 #ifndef ZIRAN_LUA_LIBRARY_H
 #define ZIRAN_LUA_LIBRARY_H
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include "value.h"
@@ -108,6 +109,23 @@ static zx_value library_values(const zx_value *items, unsigned count) {
 /* A Lua string with the bytes of NUL-terminated ASCII text. */
 static zx_value library_text(const char *text) {
   return zxv_as_bytes(zxv_string(text));
+}
+
+/* A Lua string with exactly these bytes, whatever their encoding. */
+static zx_value library_bytes(const char *data, size_t length) {
+  if (length > UINT_MAX || length > SIZE_MAX / sizeof(zx_value)) {
+    return fail("string length overflow", "", "", "");
+  }
+  zx_value *items = malloc((length ? length : 1) * sizeof *items);
+  if (!items) {
+    return fail("not enough memory", "", "", "");
+  }
+  for (size_t i = 0; i < length; i++) {
+    items[i] = zxv_number((double)(unsigned char)data[i]);
+  }
+  zx_value bytes = zxv_bytes_of(zxv_array_from(items, (unsigned)length));
+  free(items);
+  return bytes;
 }
 
 /* A library table: byte keys like every Lua library table and functions

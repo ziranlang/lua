@@ -16,6 +16,14 @@
     "bit": {
       "source": "bit.c",
       "kind": "library"
+    },
+    "io": {
+      "source": "io.c",
+      "kind": "library"
+    },
+    "os": {
+      "source": "os.c",
+      "kind": "library"
     }
   },
   "assets": [
