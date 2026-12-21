@@ -242,8 +242,10 @@ static zx_value call_indirect(zx_value arguments, int keep, int tail) {
     return fail("attempt to call a ", "value", "", "");
   }
   zx_value fn = list_item(arguments, list.fixed, 0);
-  /* Check a named call before the tail request leaves the source line. */
-  if (tail && !is_kind(fn, T_FUNCTION)) {
+  /* A named call of a value that cannot be called names it, as Lua does:
+     "attempt to call local 'f' (a nil value)". A tail call checks before its
+     request leaves the source line. */
+  if (!is_kind(fn, T_FUNCTION)) {
     zx_value name = list.total > 1 ? list_item(arguments, list.fixed, 1) : undefined();
     zx_value handler = metamethod(fn, "__call");
     if (!is_nothing(handler)) {
