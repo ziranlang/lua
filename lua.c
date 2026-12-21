@@ -582,6 +582,29 @@ static zx_value index_error(zx_value name, zx_value object) {
   return fail("attempt to index ", what, "", "");
 }
 
+/* Short text fields repeat across many tables. Keep a bounded set of slot
+ * hints, never table references or values. Each hit must match the original
+ * text and the current key at that slot, even after a resize or a switch to
+ * a different table. Lua byte strings already have their final spelling. */
+enum { FIELD_HINTS = 256 };
+
+static zx_value field_hints;
+
+static zx_value field_lookup(zx_value table, zx_value text, unsigned at, zx_value key) {
+  if (is_nothing(key)) {
+    key = zxv_as_bytes(text);
+  }
+  zx_value keys = lua_slot(table, 2);
+  unsigned slot = lua_hash_slot(keys, key);
+  if (slot >= (unsigned)zxv_length(keys) || lua_absent(lua_slot(keys, slot))) {
+    return undefined();
+  }
+  lua_store(field_hints, at, text);
+  lua_store(field_hints, at + 1, key);
+  lua_store(field_hints, at + 2, zxv_number((double)slot));
+  return lua_slot(lua_slot(table, 3), slot);
+}
+
 /* Keep the sequence length as a value. Taking a pointer to a double here
  * would allocate linear memory even on a successful table lookup. */
 static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
@@ -589,7 +612,31 @@ static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
     zx_value handler;
     int type = type_of(object);
     if (type == T_TABLE) {
-      zx_value value = zxv_table_get(object, key_of(key));
+      zx_value value;
+      double length =
+          is_kind(key, T_STRING) && !zxv_is_bytes(key) ? zxv_length(key) : 0.0;
+      if (length > 0.0 && length <= 64.0) {
+        unsigned first = (unsigned)zxv_char_code(key, 0.0);
+        unsigned last = (unsigned)zxv_char_code(key, length - 1.0);
+        unsigned at =
+            3 * (((unsigned)length * 31u + first * 17u + last) & (FIELD_HINTS - 1));
+        zx_value bytes = undefined();
+        if (zxv_same(lua_slot(field_hints, at), key)) {
+          bytes = lua_slot(field_hints, at + 1);
+          unsigned slot = (unsigned)zxv_as_number(lua_slot(field_hints, at + 2));
+          zx_value keys = lua_slot(object, 2);
+          if (slot < (unsigned)zxv_length(keys) &&
+              zxv_same(lua_slot(keys, slot), bytes)) {
+            value = lua_slot(lua_slot(object, 3), slot);
+          } else {
+            value = field_lookup(object, key, at, bytes);
+          }
+        } else {
+          value = field_lookup(object, key, at, bytes);
+        }
+      } else {
+        value = zxv_table_get(object, key_of(key));
+      }
       if (!is_nothing(value)) {
         return value;
       }
@@ -1470,6 +1517,8 @@ static zx_value closure_entry(zx_value function, zx_value environment) {
 }
 
 static void zx_module_init(void) {
+  field_hints = zxv_array();
+  lua_store(field_hints, FIELD_HINTS * 3 - 1, undefined());
   zxv_export("for_number", zxv_callback(for_number));
   zxv_export("index", zxv_callback(index_entry));
   zxv_export("set_index", zxv_callback(set_index_entry));

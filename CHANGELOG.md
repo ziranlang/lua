@@ -20,6 +20,8 @@
 - Store Lua tables, metatables, result packs and tail requests in ordinary
   module-owned arrays; compile their operations into each ZX01 image.
 
+- Reuse the UTF-8 bytes and last known slot of short text field names.
+  Check the key in the current table before reading its latest value.
 - Inline Lua table slot reads, writes, brand checks and nil checks to avoid
   extra function calls during indexing.
 - Skip table brand checks for scalar arguments and inspect the brand only
