@@ -240,7 +240,7 @@ static zx_value lua_value_meta(zx_value value) {
   if (lua_is_table(value)) {
     return lua_slot(value, 4);
   }
-  zx_value metadata = zx_import("ziran/lua/state.c", "metadata");
+  zx_value metadata = zx_import("./state.c", "metadata");
   zx_value keys = lua_slot(metadata, 0), values = lua_slot(metadata, 1);
   int type = (int)zxv_value_type(value);
   zx_value key = type == T_USERDATA ? value : zxv_number((double)type);
@@ -257,7 +257,7 @@ static void lua_value_set_meta(zx_value value, zx_value meta) {
     lua_store(value, 4, meta);
     return;
   }
-  zx_value metadata = zx_import("ziran/lua/state.c", "metadata");
+  zx_value metadata = zx_import("./state.c", "metadata");
   zx_value keys = lua_slot(metadata, 0), values = lua_slot(metadata, 1);
   int type = (int)zxv_value_type(value);
   zx_value key = type == T_USERDATA ? value : zxv_number((double)type);
