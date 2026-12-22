@@ -219,6 +219,9 @@ static zx_value string_sub(zx_value bytes, zx_value first, zx_value last) {
       return zxv_units(bytes, (double)at, (double)((unsigned)end - at));
     }
   }
+  if (!is_kind(checked_sub, T_FUNCTION)) {
+    checked_sub = library_function("sub", sub_range);
+  }
   return zxv_tail_request(checked_sub, zxv_arguments());
 }
 
@@ -358,6 +361,9 @@ static zx_value string_byte(zx_value bytes, zx_value index, zx_value end) {
       return zxv_number(zxv_char_code(bytes, (double)((unsigned)position - 1)));
     }
   }
+  if (!is_kind(checked_byte, T_FUNCTION)) {
+    checked_byte = library_function("byte", byte_range);
+  }
   return zxv_tail_request(checked_byte, zxv_arguments());
 }
 
@@ -380,8 +386,6 @@ static zx_value string_char(zx_value context, zx_value arguments) {
   free(data);
   return result;
 }
-
-static zx_value string_call;
 
 /* format ---------------------------------------------------------------------*/
 
@@ -1046,6 +1050,9 @@ static zx_value string_find(zx_value subject, zx_value pattern, zx_value init,
       }
     }
   }
+  if (!is_kind(checked_find, T_FUNCTION)) {
+    checked_find = library_function("find", find_checked);
+  }
   return zxv_tail_request(checked_find, zxv_arguments());
 }
 
@@ -1068,6 +1075,9 @@ static zx_value string_match(zx_value subject, zx_value pattern, zx_value init) 
       }
       return search(subject, pattern, 1.0, 0, 0);
     }
+  }
+  if (!is_kind(checked_match, T_FUNCTION)) {
+    checked_match = library_function("match", match_checked);
   }
   return zxv_tail_request(checked_match, zxv_arguments());
 }
@@ -1120,8 +1130,6 @@ static zx_value string_gmatch(zx_value context, zx_value arguments) {
   zxv_table_set(state, zxv_number(3), zxv_number(0));
   return zxv_bind(gmatch_step, state);
 }
-
-static zx_value string_index;
 
 /* Appends what replaces one match: the original text for nil or false,
  * else a string or number value. */
@@ -1202,14 +1210,16 @@ static zx_value string_gsub(zx_value context, zx_value arguments) {
         }
       } else if (is_kind(replacement, T_TABLE)) {
         zx_value key = pattern_capture(&m, 0, cursor, end, NULL);
-        zx_value value = zxv_call3(string_index, replacement, key, library_text(""));
+        zx_value value = zxv_call3(zx_import("./lua.c", "index"), replacement, key,
+                                   library_text(""));
         gsub_value(&out, value, cursor, end);
       } else {
         zx_value values[ZXP_MAX_CAPTURES + 2];
         values[0] = replacement;
         values[1] = library_text("");
         unsigned total = pattern_captures(&m, cursor, end, values + 2, 1, NULL);
-        zx_value value = zxv_call(string_call, zxv_array_from(values, total + 2));
+        zx_value value =
+            zxv_call(zx_import("./lua.c", "call"), zxv_array_from(values, total + 2));
         gsub_value(&out, value, cursor, end);
       }
     }
@@ -1235,35 +1245,21 @@ static zx_value string_gsub(zx_value context, zx_value arguments) {
 
 /* The family ----------------------------------------------------------------*/
 
-static const LuaLibraryEntry string_functions[] = {
-    {"char", string_char}, {"format", string_format},   {"gmatch", string_gmatch},
-    {"gsub", string_gsub}, {"len", string_len},         {"lower", string_lower},
-    {"rep", string_rep},   {"reverse", string_reverse}, {"upper", string_upper},
-};
+/* Member installation is shared across chunks and never restores deletions. */
+static zx_value string_installed, string_table;
 
-static int string_bound;
-
-/* Binds the string table and gives every string the metatable whose
- * __index is that table, as the standard library open does. A dump entry
- * the host registered before the chunk opened stays in the table. */
-static zx_value string_open(zx_value context, zx_value arguments) {
+static zx_value string_prepare(zx_value context, zx_value arguments) {
   (void)context;
-  zx_value environment = library_opening(arguments, string_bound);
+  zx_value environment = library_opening(arguments, 0);
   if (is_nothing(environment)) {
     return undefined();
   }
-  string_call = zx_import("./lua.c", "call");
-  string_index = zx_import("./lua.c", "index");
-  zx_value table = library_table(string_functions,
-                                 sizeof string_functions / sizeof string_functions[0]);
-  checked_byte =
-      library_direct(table, zxv_string("byte"), zxv_callback(string_byte), byte_range);
-  checked_find = library_direct(table, zxv_string("find"), zxv_callback(string_find),
-                                find_checked);
-  checked_match = library_direct(table, zxv_string("match"), zxv_callback(string_match),
-                                 match_checked);
-  checked_sub =
-      library_direct(table, zxv_string("sub"), zxv_callback(string_sub), sub_range);
+  if (is_kind(string_installed, T_TABLE)) {
+    return string_table;
+  }
+  string_installed = zxv_table_new(zxv_number(0), zxv_number(16));
+  zx_value table = zxv_table_new(zxv_number(0), zxv_number(16));
+  string_table = table;
   zx_value previous = zxv_table_get(environment, key_of(zxv_string("string")));
   if (is_kind(previous, T_TABLE)) {
     zx_value dump = zxv_table_get(previous, key_of(zxv_string("dump")));
@@ -1271,11 +1267,55 @@ static zx_value string_open(zx_value context, zx_value arguments) {
       zxv_table_set(table, key_of(zxv_string("dump")), dump);
     }
   }
-  library_register(environment, "string", table);
   zx_value metatable = zxv_table_new(zxv_number(0.0), zxv_number(1.0));
   zxv_table_set(metatable, key_of(zxv_string("__index")), table);
   zxv_value_set_meta(library_text(""), metatable);
-  string_bound = 1;
+  library_register(environment, "string", table);
+  return table;
+}
+
+static zx_value string_install(zx_value context, zx_value arguments) {
+  (void)context;
+  zx_value table = string_prepare(undefined(), arguments);
+  if (is_nothing(table)) {
+    return undefined();
+  }
+  zx_value name = zxv_get(arguments, zxv_number(2));
+  zx_value function = zxv_get(arguments, zxv_number(3));
+  zx_value key = key_of(name);
+  if (!is_nothing(zxv_table_get(string_installed, key))) {
+    return undefined();
+  }
+  zxv_table_set(string_installed, key, zxv_boolean(1));
+  zxv_table_set(library_shared_names(), function, name);
+  zxv_table_set(table, key, function);
+  return undefined();
+}
+
+static void string_add(zx_value arguments, const char *name, zx_value function) {
+  zx_value items[4] = {zxv_get(arguments, zxv_number(0)),
+                       zxv_get(arguments, zxv_number(1)), zxv_string(name), function};
+  string_install(undefined(), zxv_array_from(items, 4));
+}
+
+static zx_value string_open(zx_value context, zx_value arguments) {
+  zx_value table = string_prepare(context, arguments);
+  if (is_nothing(table)) {
+    return undefined();
+  }
+  string_add(arguments, "byte", zxv_callback(string_byte));
+  string_add(arguments, "char", library_function("char", string_char));
+  string_add(arguments, "find", zxv_callback(string_find));
+  string_add(arguments, "format", library_function("format", string_format));
+  string_add(arguments, "gmatch", library_function("gmatch", string_gmatch));
+  string_add(arguments, "gsub", library_function("gsub", string_gsub));
+  string_add(arguments, "len", library_function("len", string_len));
+  string_add(arguments, "lower", library_function("lower", string_lower));
+  string_add(arguments, "match", zxv_callback(string_match));
+  string_add(arguments, "rep", library_function("rep", string_rep));
+  string_add(arguments, "reverse", library_function("reverse", string_reverse));
+  string_add(arguments, "sub", zxv_callback(string_sub));
+  string_add(arguments, "upper", library_function("upper", string_upper));
   return table;
 }
 
@@ -1283,4 +1323,19 @@ static void zx_module_init(void) {
   short_texts = zxv_array();
   lua_store(short_texts, SHORT_TEXT * 2 + 1, undefined());
   zxv_export("open", zxv_bind(string_open, undefined()));
+  zxv_export("prepare", zxv_bind(string_prepare, undefined()));
+  zxv_export("install", zxv_bind(string_install, undefined()));
+  zxv_export("byte", zxv_callback(string_byte));
+  zxv_export("char", zxv_bind(string_char, undefined()));
+  zxv_export("find", zxv_callback(string_find));
+  zxv_export("format", zxv_bind(string_format, undefined()));
+  zxv_export("gmatch", zxv_bind(string_gmatch, undefined()));
+  zxv_export("gsub", zxv_bind(string_gsub, undefined()));
+  zxv_export("len", zxv_bind(string_len, undefined()));
+  zxv_export("lower", zxv_bind(string_lower, undefined()));
+  zxv_export("match", zxv_callback(string_match));
+  zxv_export("rep", zxv_bind(string_rep, undefined()));
+  zxv_export("reverse", zxv_bind(string_reverse, undefined()));
+  zxv_export("sub", zxv_callback(string_sub));
+  zxv_export("upper", zxv_bind(string_upper, undefined()));
 }

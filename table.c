@@ -8,8 +8,6 @@
 #include <zx.h>
 #include "library.h"
 
-static zx_value table_call, table_compare;
-
 static zx_value table_item(zx_value table, double index) {
   return zxv_table_get(table, zxv_number(index));
 }
@@ -55,7 +53,7 @@ static int table_truth(zx_value value) {
 /* Calls FUNCTION with up to two arguments and keeps its first result. */
 static zx_value table_call2(zx_value function, zx_value a, zx_value b) {
   zx_value items[4] = {function, library_text(""), a, b};
-  return zxv_call(table_call, zxv_array_from(items, 4));
+  return zxv_call(zx_import("./lua.c", "call"), zxv_array_from(items, 4));
 }
 
 /* insert and remove ----------------------------------------------------------*/
@@ -235,7 +233,7 @@ static int sort_less(Sort *s, zx_value a, zx_value b) {
   if (is_kind(a, T_NUMBER) && is_kind(b, T_NUMBER)) {
     return zxv_as_number(a) < zxv_as_number(b);
   }
-  return table_truth(zxv_call3(table_compare, zxv_number(2), a, b));
+  return table_truth(zxv_call3(zx_import("./lua.c", "compare"), zxv_number(2), a, b));
 }
 
 static void sort_invalid(void) {
@@ -536,32 +534,83 @@ static zx_value table_torecord(zx_value context, zx_value arguments) {
 
 /* The family -----------------------------------------------------------------*/
 
-static const LuaLibraryEntry table_functions[] = {
-    {"array", table_array},       {"concat", table_concat},
-    {"foreach", table_foreach},   {"foreachi", table_foreachi},
-    {"getn", table_getn},         {"insert", table_insert},
-    {"maxn", table_maxn},         {"remove", table_remove},
-    {"setn", table_setn},         {"sort", table_sort},
-    {"torecord", table_torecord},
-};
+/* Member installation is shared across chunks and never restores deletions. */
+static zx_value table_installed, table_table;
 
-static int table_bound;
-
-static zx_value table_open(zx_value context, zx_value arguments) {
+static zx_value table_prepare(zx_value context, zx_value arguments) {
   (void)context;
-  zx_value environment = library_opening(arguments, table_bound);
+  zx_value environment = library_opening(arguments, 0);
   if (is_nothing(environment)) {
     return undefined();
   }
-  table_call = zx_import("./lua.c", "call");
-  table_compare = zx_import("./lua.c", "compare");
-  zx_value table = library_table(table_functions,
-                                 sizeof table_functions / sizeof table_functions[0]);
+  if (is_kind(table_installed, T_TABLE)) {
+    return table_table;
+  }
+  table_installed = zxv_table_new(zxv_number(0), zxv_number(16));
+  zx_value table = zxv_table_new(zxv_number(0), zxv_number(16));
+  table_table = table;
   library_register(environment, "table", table);
-  table_bound = 1;
+  return table;
+}
+
+static zx_value table_install(zx_value context, zx_value arguments) {
+  (void)context;
+  zx_value table = table_prepare(undefined(), arguments);
+  if (is_nothing(table)) {
+    return undefined();
+  }
+  zx_value name = zxv_get(arguments, zxv_number(2));
+  zx_value function = zxv_get(arguments, zxv_number(3));
+  zx_value key = key_of(name);
+  if (!is_nothing(zxv_table_get(table_installed, key))) {
+    return undefined();
+  }
+  zxv_table_set(table_installed, key, zxv_boolean(1));
+  zxv_table_set(library_shared_names(), function, name);
+  zxv_table_set(table, key, function);
+  return undefined();
+}
+
+static void table_add(zx_value arguments, const char *name,
+                      zx_value (*function)(zx_value, zx_value)) {
+  zx_value items[4] = {zxv_get(arguments, zxv_number(0)),
+                       zxv_get(arguments, zxv_number(1)), zxv_string(name),
+                       library_function(name, function)};
+  table_install(undefined(), zxv_array_from(items, 4));
+}
+
+static zx_value table_open(zx_value context, zx_value arguments) {
+  zx_value table = table_prepare(context, arguments);
+  if (is_nothing(table)) {
+    return undefined();
+  }
+  table_add(arguments, "array", table_array);
+  table_add(arguments, "concat", table_concat);
+  table_add(arguments, "foreach", table_foreach);
+  table_add(arguments, "foreachi", table_foreachi);
+  table_add(arguments, "getn", table_getn);
+  table_add(arguments, "insert", table_insert);
+  table_add(arguments, "maxn", table_maxn);
+  table_add(arguments, "remove", table_remove);
+  table_add(arguments, "setn", table_setn);
+  table_add(arguments, "sort", table_sort);
+  table_add(arguments, "torecord", table_torecord);
   return table;
 }
 
 static void zx_module_init(void) {
   zxv_export("open", zxv_bind(table_open, undefined()));
+  zxv_export("prepare", zxv_bind(table_prepare, undefined()));
+  zxv_export("install", zxv_bind(table_install, undefined()));
+  zxv_export("array", zxv_bind(table_array, undefined()));
+  zxv_export("concat", zxv_bind(table_concat, undefined()));
+  zxv_export("foreach", zxv_bind(table_foreach, undefined()));
+  zxv_export("foreachi", zxv_bind(table_foreachi, undefined()));
+  zxv_export("getn", zxv_bind(table_getn, undefined()));
+  zxv_export("insert", zxv_bind(table_insert, undefined()));
+  zxv_export("maxn", zxv_bind(table_maxn, undefined()));
+  zxv_export("remove", zxv_bind(table_remove, undefined()));
+  zxv_export("setn", zxv_bind(table_setn, undefined()));
+  zxv_export("sort", zxv_bind(table_sort, undefined()));
+  zxv_export("torecord", zxv_bind(table_torecord, undefined()));
 }
