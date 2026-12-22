@@ -4,7 +4,7 @@
   "license": "BSD-3-Clause",
   "description": "Lua language semantics and standard libraries compiled into neutral ZX01 programs.",
   "dependencies": {
-    "ziran/host": "df385bea2e34b2b63829c7a95684bd7d79b4bec4"
+    "ziran/host": "16c905070cfd4bbb31efb2953dd92f16b4130f6e"
   },
   "entries": {
     "lua": {
