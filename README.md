@@ -10,6 +10,9 @@ families. Reading that shared state lets the ordinary linker share the C99
 conversion helpers rather than retaining a cache and helper chain per family.
 Error type names share one classifier in `state.c`, so using several library
 families keeps one copy of the type names and userdata classification.
+Argument type errors share their formatter in `text.c`, including missing
+arguments, explicit nil and foreign collections; families pass their original
+argument list so trailing result packs retain their meaning.
 
 `for_number` coerces a numeric for loop's start, limit and step like Lua
 `tonumber` and names the offending part when one is not a number.

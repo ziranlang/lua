@@ -94,7 +94,34 @@ static zx_value lua_argument_error(zx_value index_value, zx_value function_value
   return undefined();
 }
 
+/* Families hand over their original argument array, including a trailing pack.
+ * Keep the missing/nil distinction and collection wording in one formatter. */
+static zx_value lua_type_error(zx_value arguments, zx_value list_value,
+                               zx_value index_value, zx_value function_value,
+                               zx_value expected_value) {
+  unsigned index = (unsigned)zxv_as_number(index_value);
+  List list = zxv_as_number(list_value);
+  int present = index < list_total(list);
+  zx_value value = present ? list_item(arguments, list, index) : undefined();
+  char kind[64], message[160];
+  const char *got = present ? type_name(value, kind) : "no value";
+  unsigned at = copy_chars(expected_value, message, sizeof message);
+  at = text_append(message, at, sizeof message, " expected, got ");
+  if (present && zxv_same(expected_value, zxv_string("table"))) {
+    int type = type_of(value);
+    if (type == T_ARRAY || type == T_OBJECT) {
+      got = type == T_ARRAY ? "a foreign list" : "a foreign record";
+    } else if (type == T_USERDATA) {
+      at = text_append(message, at, sizeof message, "a foreign ");
+    }
+  }
+  text_append(message, at, sizeof message, got);
+  return lua_argument_error(index_value, function_value,
+                            zxv_bytes_from(message, strlen(message)));
+}
+
 static void zx_module_init(void) {
   zxv_export("tostring", zxv_callback(lua_tostring));
   zxv_export("argument_error", zxv_callback(lua_argument_error));
+  zxv_export("type_error", zxv_callback(lua_type_error));
 }

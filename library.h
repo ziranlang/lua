@@ -138,23 +138,9 @@ static zx_value library_foreign_copy(zx_value object) {
  * named as such where a Lua table is required. */
 static zx_value library_type_error(zx_value arguments, List list, unsigned index,
                                    const char *function, const char *expected) {
-  char kind[64];
-  const char *got = index >= list_total(list)
-                        ? "no value"
-                        : type_name(library_argument(arguments, list, index), kind);
-  char message[160];
-  unsigned at = library_write(message, 0, sizeof message, expected);
-  at = library_write(message, at, sizeof message, " expected, got ");
-  if (index < list_total(list) && !strcmp(expected, "table")) {
-    int type = type_of(library_argument(arguments, list, index));
-    if (type == T_ARRAY || type == T_OBJECT) {
-      got = type == T_ARRAY ? "a foreign list" : "a foreign record";
-    } else if (type == T_USERDATA) {
-      at = library_write(message, at, sizeof message, "a foreign ");
-    }
-  }
-  library_write(message, at, sizeof message, got);
-  return library_argument_error(index, function, message);
+  return zxv_call(zx_import("./text.c", "type_error"),
+                  zxv_list(arguments, zxv_number(list), zxv_number(index),
+                           zxv_string(function), zxv_string(expected)));
 }
 
 /* A number, or a string that converts to one. */
