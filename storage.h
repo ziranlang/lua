@@ -111,18 +111,31 @@ static zx_value lua_table_get(zx_value table, zx_value key) {
                                            : zxv_undefined();
 }
 
+/* Make room for another key. Deleted keys are dropped here, so a table that
+ * keeps replacing its keys stays small and does not keep them alive. The new
+ * spans leave at least half of their slots for keys to come. */
 static void lua_hash_grow(zx_value table) {
   zx_value old_keys = lua_slot(table, 2), old_values = lua_slot(table, 3);
-  unsigned capacity = (unsigned)zxv_length(old_keys);
+  unsigned length = (unsigned)zxv_length(old_keys), capacity = length, used = 0;
+  for (unsigned i = 0; i < length; i++) {
+    used += !lua_absent(lua_slot(old_values, i));
+  }
+  if (used > capacity / 4) {
+    capacity *= 2;
+  }
+  while (capacity > 8 && used < capacity / 16) {
+    capacity /= 2;
+  }
   zx_value keys = zxv_array(), values = zxv_array();
-  lua_store(keys, capacity * 2 - 1, zxv_undefined());
-  lua_store(values, capacity * 2 - 1, zxv_undefined());
-  for (unsigned i = 0; i < capacity; i++) {
-    zx_value key = lua_slot(old_keys, i);
-    if (!lua_absent(key)) {
+  lua_store(keys, capacity - 1, zxv_undefined());
+  lua_store(values, capacity - 1, zxv_undefined());
+  for (unsigned i = 0; i < length; i++) {
+    zx_value value = lua_slot(old_values, i);
+    if (!lua_absent(value)) {
+      zx_value key = lua_slot(old_keys, i);
       unsigned slot = lua_hash_slot(keys, key, lua_key_hash(key));
       lua_store(keys, slot, key);
-      lua_store(values, slot, lua_slot(old_values, i));
+      lua_store(values, slot, value);
     }
   }
   lua_store(table, 2, keys);
@@ -130,16 +143,19 @@ static void lua_hash_grow(zx_value table) {
 }
 
 /* Whether a new key would land far from its first slot in a table that is
- * more than half full. Growing it then keeps every search short. */
+ * more than half full. Growing it then keeps every search short. A large table
+ * is judged by 64 slots, spread by an odd step so no key pattern lines up with
+ * them; counting every slot would make each such key cost the whole table. */
 static int lua_hash_crowded(zx_value keys, unsigned slot, unsigned hash) {
   unsigned capacity = (unsigned)zxv_length(keys), used = 0;
   if (((slot - hash) & (capacity - 1)) < 4) {
     return 0;
   }
-  for (unsigned i = 0; i < capacity; i++) {
-    used += !lua_absent(lua_slot(keys, i));
+  unsigned count = capacity < 64 ? capacity : 64;
+  for (unsigned i = 0; i < count; i++) {
+    used += !lua_absent(lua_slot(keys, (hash + i * 2654435769u) & (capacity - 1)));
   }
-  return used > capacity / 2;
+  return used > count / 2;
 }
 
 static void lua_table_set(zx_value table, zx_value key, zx_value value) {
@@ -184,6 +200,11 @@ static void lua_table_set(zx_value table, zx_value key, zx_value value) {
         lua_store(keys, slot, key);
         lua_store(lua_slot(table, 3), slot, value);
       }
+      return;
+    }
+    if (lua_absent(value)) {
+      /* Clearing a key that is not there must not move the others: a
+       * traversal may be under way. */
       return;
     }
     lua_hash_grow(table);

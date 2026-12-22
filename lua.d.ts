@@ -70,3 +70,5 @@ export declare function foreign_has(...args: any[]): any;
 export declare function foreign_get(...args: any[]): any;
 
 export declare function foreign_table(...args: any[]): any;
+
+export declare function foreign(...args: any[]): any;

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tables that keep gaining and losing keys release the old ones and stay fast.
 - Other languages receive Lua strings as text when they are valid UTF-8, also in tables and callback results. Other bytes arrive unchanged, or raise an error where text is declared.
 - Callbacks passed to other languages return one value, and a function field such as `name` or `call` is an error again.
 - Set `_VERSION`, use Lua 5.1's default `package.path`, and bring the host provider to any project.
