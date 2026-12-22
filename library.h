@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "levels.h"
+#include "number_parse.h"
 
 typedef struct {
   const char *name;
@@ -64,32 +65,12 @@ static zx_value library_error(const char *message) {
   return library_raise(library_text(message));
 }
 
-/* "bad argument #2 to 'name' (message)", the shape of every library
- * argument error, worded and positioned for the call site as luaL_argerror
- * does. */
+/* Argument errors share their call-site names and text across families. */
 static zx_value library_argument_error(unsigned index, const char *function,
                                        const char *message) {
-  zx_value label = zxv_string("?");
-  int method = 0;
-  zx_value names = library_shared_names();
-  if (is_kind(names, T_TABLE)) {
-    zx_value site = zxv_call1(zx_import("./lua.c", "site"), undefined());
-    zx_value callee = zxv_get(site, zxv_number(0.0));
-    zx_value own =
-        is_kind(callee, T_FUNCTION) ? zxv_table_get(names, callee) : undefined();
-    char text[64];
-    if (is_kind(own, T_STRING)) {
-      copy_chars(own, text, sizeof text);
-      if (!strcmp(text, function)) {
-        zx_value named = zxv_get(site, zxv_number(1.0));
-        label = is_kind(named, T_STRING) ? named : label;
-        method = zxv_as_number(zxv_get(site, zxv_number(2.0))) != 0.0;
-      }
-    }
-  }
-  char text[512];
-  argument_text(text, sizeof text, index, function, message, label, method);
-  return library_raise(library_text(text));
+  return zxv_call3(zx_import("./text.c", "argument_error"), zxv_number(index),
+                   zxv_bytes_from(function, strlen(function)),
+                   zxv_bytes_from(message, strlen(message)));
 }
 
 /* The results of a function that returns nothing, shared with the call sites. */
@@ -218,7 +199,7 @@ static zx_value library_bytes(const char *data, size_t length) {
 
 /* Base tostring and string formatting share all conversion semantics. */
 static zx_value library_tostring(zx_value value) {
-  return zxv_call1(zx_import("./tostring.c", "tostring"), value);
+  return zxv_call1(zx_import("./text.c", "tostring"), value);
 }
 
 /* A library table: byte keys like every Lua library table and functions

@@ -1,6 +1,7 @@
-/* One Lua tostring implementation, shared by base and string libraries. */
+/* Text conversion and argument errors shared by Lua library families. */
 #include <zx.h>
-#include "context.h"
+#include "levels.h"
+#include "argument.h"
 
 /* tostring: a string's bytes, a number's %.14g text, the result of a
  * __tostring metamethod (a string, or a number as LuaJIT also takes), or the
@@ -56,6 +57,44 @@ static zx_value lua_tostring(zx_value value) {
   }
 }
 
+/* Names, numbering and position of a library argument error. */
+static zx_value lua_argument_error(zx_value index_value, zx_value function_value,
+                                   zx_value message_value) {
+  unsigned index = (unsigned)zxv_as_number(index_value);
+  char *function = zxv_utf8(function_value);
+  char *message = zxv_utf8(message_value);
+  if (!function || !message) {
+    free(function);
+    free(message);
+    return fail("not enough memory", "", "", "");
+  }
+  zx_value label = zxv_string("?");
+  int method = 0;
+  zx_value names = library_shared_names();
+  if (is_kind(names, T_TABLE)) {
+    zx_value site = zxv_call1(zx_import("./lua.c", "site"), undefined());
+    zx_value callee = zxv_get(site, zxv_number(0.0));
+    zx_value own =
+        is_kind(callee, T_FUNCTION) ? zxv_table_get(names, callee) : undefined();
+    char text[64];
+    if (is_kind(own, T_STRING)) {
+      copy_chars(own, text, sizeof text);
+      if (!strcmp(text, function)) {
+        zx_value named = zxv_get(site, zxv_number(1.0));
+        label = is_kind(named, T_STRING) ? named : label;
+        method = zxv_as_number(zxv_get(site, zxv_number(2.0))) != 0.0;
+      }
+    }
+  }
+  char text[512];
+  argument_text(text, sizeof text, index, function, message, label, method);
+  free(function);
+  free(message);
+  zxv_throw(zxv_concat(lua_where(1.0), library_text(text)));
+  return undefined();
+}
+
 static void zx_module_init(void) {
   zxv_export("tostring", zxv_callback(lua_tostring));
+  zxv_export("argument_error", zxv_callback(lua_argument_error));
 }
