@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Other languages receive Lua strings as text when they are valid UTF-8, also in tables and callback results. Other bytes arrive unchanged, or raise an error where text is declared.
+- Callbacks passed to other languages return one value, and a function field such as `name` or `call` is an error again.
 - Set `_VERSION`, use Lua 5.1's default `package.path`, and bring the host provider to any project.
 - `#` and numeric indexing work on byte and number arrays from other modules again.
 - Calls with up to three arguments no longer build an argument list.
@@ -11,6 +13,5 @@
 - Add `xpcall`, `getfenv`, `setfenv`, `collectgarbage` and `gcinfo`.
 - Errors name the Lua line and function that caused them, as LuaJIT does.
 - `string.format`, `find` and `gsub` match LuaJIT in rounding, padding and error messages.
-- Joined byte strings stay byte strings; text passed to other languages is decoded as UTF-8.
 - Zero and empty strings count as true in `string.find`'s plain option.
 - Loading Lua source at run time links the compiler only when a program uses it.

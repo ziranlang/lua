@@ -500,12 +500,13 @@ static zx_value table_setn(zx_value context, zx_value arguments) {
 static zx_value table_array(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
+  zx_value foreign = zx_import("./lua.c", "foreign");
   zx_value *items = malloc((list.total ? list.total : 1) * sizeof *items);
   if (!items) {
     return fail("not enough memory", "", "", "");
   }
   for (unsigned i = 0; i < list.total; i++) {
-    items[i] = zxv_as_text(library_argument(arguments, list, i));
+    items[i] = zxv_call1(foreign, library_argument(arguments, list, i));
   }
   zx_value array = zxv_array_from(items, list.total);
   free(items);
@@ -517,6 +518,7 @@ static zx_value table_torecord(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
   zx_value table = table_argument(arguments, list, 0, "torecord");
+  zx_value foreign = zx_import("./lua.c", "foreign");
   zx_value record = zxv_object();
   zx_value key = undefined();
   for (;;) {
@@ -526,7 +528,8 @@ static zx_value table_torecord(zx_value context, zx_value arguments) {
     }
     key = zxv_get(entry, zxv_number(0.0));
     if (is_kind(key, T_STRING)) {
-      zxv_set(record, zxv_as_text(key), zxv_as_text(zxv_get(entry, zxv_number(1.0))));
+      zxv_set(record, zxv_as_text(key),
+              zxv_call1(foreign, zxv_get(entry, zxv_number(1.0))));
     }
   }
 }

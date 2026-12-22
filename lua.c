@@ -172,6 +172,89 @@ static zx_value site_entry(zx_value unused) {
 
 /* Calls -------------------------------------------------------------------*/
 
+/* Functions of other languages see text, one result and an ordinary callable.
+ * Lua's byte strings, result packs and tail requests stay on this side. A
+ * Lua function leaves as a wrapper that is made once, so its identity holds
+ * there, and the wrapper comes back as the function it stands for. */
+static zx_value foreign_value(zx_value value);
+static zx_value native_value(zx_value value);
+
+static zx_value foreign_call(zx_value function, zx_value arguments) {
+  unsigned count = (unsigned)zxv_length(arguments);
+  zx_value values = zxv_array();
+  for (unsigned i = 0; i < count; i++) {
+    lua_store(values, i, native_value(lua_slot(arguments, i)));
+  }
+  return foreign_value(first(lua_invoke(function, values)));
+}
+
+static zx_value foreign_value(zx_value value) {
+  if (is_kind(value, T_STRING)) {
+    return zxv_as_text(value);
+  }
+  if (is_kind(value, T_FUNCTION) &&
+      (lua_is_function(value) || level_library_function(value))) {
+    zx_value key = zxv_string("[[ziran/lua:foreign]]");
+    zx_value wrapper = zxv_get(value, key);
+    if (!is_kind(wrapper, T_FUNCTION)) {
+      wrapper = zxv_bind(foreign_call, value);
+      zxv_set(value, key, wrapper);
+      zxv_set(wrapper, zxv_string("[[ziran/lua:origin]]"), value);
+    }
+    return wrapper;
+  }
+  return value;
+}
+
+static zx_value native_value(zx_value value) {
+  if (is_kind(value, T_STRING)) {
+    return lua_as_bytes(value);
+  }
+  if (is_kind(value, T_FUNCTION) && zxv_is_closure(value) && !lua_is_function(value)) {
+    zx_value origin = zxv_get(value, zxv_string("[[ziran/lua:origin]]"));
+    return is_kind(origin, T_FUNCTION) ? origin : value;
+  }
+  return value;
+}
+
+/* The library functions met lately, by identity. Library functions live as
+ * long as the program, so the array keeps nothing else alive. */
+enum { LIBRARY_SEEN = 64 };
+
+static zx_value library_seen;
+
+/* VALUE as another language gets it. Most values leave unchanged, without a
+ * call. */
+#define LEAVING(value)                                                                 \
+  (((int)zxv_value_type(value) == T_STRING && zxv_is_bytes(value)) ||                  \
+           (int)zxv_value_type(value) == T_FUNCTION                                    \
+       ? foreign_value(value)                                                          \
+       : (value))
+
+/* What a callee does with its arguments: Lua and library functions keep
+ * Lua's own values, functions of other languages get converted ones, and
+ * declared parameters also check them. */
+enum { KEEPS_VALUES, CONVERTS_VALUES, DECLARES_VALUES };
+
+static int callee_kind(zx_value function) {
+  /* Library functions are closures that declare no parameters. */
+  if (!zxv_is_closure(function)) {
+    return CONVERTS_VALUES;
+  }
+  unsigned at = (unsigned)((uint64_t)zxv_value_id(function) & (LIBRARY_SEEN - 1));
+  if (zxv_same(lua_slot(library_seen, at), function) || lua_is_function(function)) {
+    return KEEPS_VALUES;
+  }
+  if (zxv_parameter_type(function, zxv_number(0)) >= 0.0) {
+    return DECLARES_VALUES;
+  }
+  if (!level_library_function(function)) {
+    return CONVERTS_VALUES;
+  }
+  lua_store(library_seen, at, function);
+  return KEEPS_VALUES;
+}
+
 /* ZX parameters typed as arrays or records receive a copy of a Lua table:
  * its sequence 1..#t as a zero-based array, or its string keys. */
 static zx_value table_array(zx_value table) {
@@ -179,7 +262,7 @@ static zx_value table_array(zx_value table) {
   unsigned length = count > 0.0 ? (unsigned)count : 0;
   zx_value *items = malloc((length ? length : 1) * sizeof *items);
   for (unsigned i = 0; i < length; i++) {
-    items[i] = zxv_as_text(zxv_table_get(table, zxv_number((double)i + 1.0)));
+    items[i] = foreign_value(zxv_table_get(table, zxv_number((double)i + 1.0)));
   }
   zx_value array = zxv_array_from(items, length);
   free(items);
@@ -196,7 +279,7 @@ static zx_value table_record(zx_value table) {
     }
     key = zxv_get(entry, zxv_number(0.0));
     if (is_kind(key, T_STRING)) {
-      zxv_set(record, zxv_as_text(key), zxv_as_text(zxv_get(entry, zxv_number(1.0))));
+      zxv_set(record, zxv_as_text(key), foreign_value(zxv_get(entry, zxv_number(1.0))));
     }
   }
 }
@@ -232,27 +315,9 @@ static zx_value call_target(zx_value fn, zx_value **arguments, unsigned *length)
   return fn;
 }
 
-static zx_value call(zx_value fn, zx_value *items, unsigned count, int receiver) {
-  fn = call_target(fn, &items, &count);
-  if (zxv_is_closure(fn)) {
-    /* Only declared parameters request conversions. Argument packs, dynamic
-     * values and any extra arguments retain their original representation. */
-    for (unsigned i = 0; i < count; i++) {
-      double parameter = zxv_parameter_type(fn, zxv_number((double)i));
-      if (parameter < 0.0) {
-        break;
-      }
-      if (parameter == 3.0 /* ZX_STRING */) {
-        items[i] = zxv_as_text(items[i]);
-      } else if (is_kind(items[i], T_TABLE)) {
-        if (parameter == 4.0 /* ZX_ARRAY */) {
-          items[i] = table_array(items[i]);
-        } else if (parameter == 5.0 /* ZX_OBJECT */) {
-          items[i] = table_record(items[i]);
-        }
-      }
-    }
-  }
+/* The dispatch alone. */
+static zx_value call_target_values(zx_value fn, zx_value *items, unsigned count,
+                                   int receiver) {
   if (receiver && !zxv_is_closure(fn)) {
     /* Natives take the receiver through the explicit receiver primitive:
      * the runtime hands it to the callee as the first argument and argument
@@ -265,6 +330,52 @@ static zx_value call(zx_value fn, zx_value *items, unsigned count, int receiver)
   zx_value arguments = zxv_array_from(items, count);
   free(items);
   return zxv_invoke_values(fn, arguments);
+}
+
+/* Returned text becomes bytes where Lua first needs them. */
+static zx_value native_result(zx_value result) {
+  return is_kind(result, T_FUNCTION) ? native_value(result) : result;
+}
+
+/* Calls a function of another language. */
+static zx_value call_foreign(zx_value fn, zx_value *items, unsigned count,
+                             int receiver) {
+  for (unsigned i = 0; i < count; i++) {
+    items[i] = LEAVING(items[i]);
+  }
+  if (zxv_is_closure(fn)) {
+    /* Only declared parameters request conversions. Argument packs, dynamic
+     * values and any extra arguments retain their original representation. */
+    for (unsigned i = 0; i < count; i++) {
+      double parameter = zxv_parameter_type(fn, zxv_number((double)i));
+      if (parameter < 0.0) {
+        break;
+      }
+      if (parameter == 3.0 /* ZX_STRING */) {
+        if (is_kind(items[i], T_STRING) && zxv_is_bytes(items[i])) {
+          free(items);
+          char digits[40];
+          format_number((double)i + 1.0, digits);
+          return operation_error("argument #", digits, " is not valid UTF-8 text", "");
+        }
+      } else if (is_kind(items[i], T_TABLE)) {
+        if (parameter == 4.0 /* ZX_ARRAY */) {
+          items[i] = table_array(items[i]);
+        } else if (parameter == 5.0 /* ZX_OBJECT */) {
+          items[i] = table_record(items[i]);
+        }
+      }
+    }
+  }
+  return native_result(call_target_values(fn, items, count, receiver));
+}
+
+static zx_value call(zx_value fn, zx_value *items, unsigned count, int receiver) {
+  fn = call_target(fn, &items, &count);
+  if (!count || callee_kind(fn) == KEEPS_VALUES) {
+    return native_result(call_target_values(fn, items, count, receiver));
+  }
+  return call_foreign(fn, items, count, receiver);
 }
 
 static zx_value call_indirect(zx_value arguments, int keep, int tail) {
@@ -345,8 +456,7 @@ static zx_value call_entry(zx_value mode, zx_value arguments) {
       count = fixed + (unsigned)extra;
     }
   }
-  if (count > 4 ||
-      (count && zxv_is_closure(fn) && zxv_parameter_type(fn, zxv_number(0)) >= 0.0)) {
+  if (count > 4 || (count && callee_kind(fn) != KEEPS_VALUES)) {
     return call_indirect(arguments, keep, tail);
   }
   SITE(fn, zxv_get(arguments, zxv_number(1)), 0);
@@ -388,7 +498,9 @@ static zx_value call_entry(zx_value mode, zx_value arguments) {
       }
     }
   }
-  return (int)zxv_value_type(result) == T_ARRAY ? array_result(result, policy) : result;
+  return (int)zxv_value_type(result) == T_ARRAY      ? array_result(result, policy)
+         : (int)zxv_value_type(result) == T_FUNCTION ? native_value(result)
+                                                     : result;
 }
 
 /* Builds a module tail request, followed by the module call boundary. The
@@ -478,8 +590,7 @@ static zx_value call_fixed(zx_value code, zx_value fn, zx_value name, zx_value a
   unsigned count = value & 3u;
   zx_value last = count == 1 ? a : count == 2 ? b : c;
   if (!is_kind(fn, T_FUNCTION) ||
-      (count && is_kind(last, T_ARRAY) && zxv_is_pack(last)) ||
-      (count && zxv_is_closure(fn) && zxv_parameter_type(fn, zxv_number(0)) >= 0.0)) {
+      (count && is_kind(last, T_ARRAY) && zxv_is_pack(last))) {
     return call_entry(zxv_number(policy), fixed_list(fn, name, a, b, c, count));
   }
   if (is_kind(a, T_NULL)) {
@@ -492,11 +603,28 @@ static zx_value call_fixed(zx_value code, zx_value fn, zx_value name, zx_value a
     c = undefined();
   }
   SITE(fn, name, 0);
+  int kind = !count               ? KEEPS_VALUES
+             : zxv_is_closure(fn) ? callee_kind(fn)
+                                  : CONVERTS_VALUES;
+  if (kind == CONVERTS_VALUES) {
+    a = LEAVING(a);
+    b = count > 1 ? LEAVING(b) : b;
+    c = count > 2 ? LEAVING(c) : c;
+  } else if (kind == DECLARES_VALUES) {
+    zx_value *items = malloc(3 * sizeof *items);
+    items[0] = a;
+    items[1] = b;
+    items[2] = c;
+    zx_value foreign = call_foreign(fn, items, count, 0);
+    return policy == CALL_FIRST ? first(foreign) : foreign;
+  }
   zx_value result = count == 0   ? zxv_invoke(fn)
                     : count == 1 ? zxv_invoke(fn, a)
                     : count == 2 ? zxv_invoke(fn, a, b)
                                  : zxv_invoke(fn, a, b, c);
-  return (int)zxv_value_type(result) == T_ARRAY ? array_result(result, policy) : result;
+  return (int)zxv_value_type(result) == T_ARRAY      ? array_result(result, policy)
+         : (int)zxv_value_type(result) == T_FUNCTION ? native_value(result)
+                                                     : result;
 }
 
 /* A tail call with at most three single arguments. A Lua callee's request
@@ -612,7 +740,7 @@ static zx_value method_fixed(zx_value code, zx_value object, zx_value name, zx_v
     return method_missing(name);
   }
   if (count < 3 && is_kind(fn, T_FUNCTION) && zxv_is_closure(fn) &&
-      zxv_parameter_type(fn, zxv_number(0)) < 0.0) {
+      callee_kind(fn) == KEEPS_VALUES) {
     SITE(fn, name, 1);
     zx_value result = count == 0   ? zxv_invoke(fn, object)
                       : count == 1 ? zxv_invoke(fn, object, a)
@@ -636,7 +764,7 @@ static zx_value sequence_item(zx_value object, zx_value key, double length) {
       number > length) {
     return undefined();
   }
-  return zxv_get(object, zxv_number(number - 1.0));
+  return native_result(zxv_get(object, zxv_number(number - 1.0)));
 }
 
 /* ZX prototype methods use a receiver, so indexing a promise wraps each
@@ -666,6 +794,20 @@ static zx_value promise_method(zx_value method, zx_value arguments) {
   zx_value span = zxv_array_from(items, rest);
   free(items);
   return zxv_call_receiver(method, receiver, span);
+}
+
+/* A field that a program gave a function, such as a constructor's own. Lua
+ * functions have no others: the name, length, prototype and methods every
+ * function has in other languages are not Lua fields. */
+static zx_value function_field(zx_value function, zx_value key) {
+  zx_value keys = zxv_keys(function);
+  unsigned count = (unsigned)zxv_length(keys);
+  for (unsigned i = 0; i < count; i++) {
+    if (zxv_same(lua_slot(keys, i), key)) {
+      return zxv_get(function, key);
+    }
+  }
+  return undefined();
 }
 
 static zx_value index_value(zx_value object, zx_value key) {
@@ -854,7 +996,7 @@ static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
       int type = (int)zxv_value_type(object);
       /* Only the original function exposes portable constructor fields. */
       if (!loop && type == T_FUNCTION && is_kind(key, T_STRING)) {
-        zx_value field = zxv_function_field(object, key);
+        zx_value field = function_field(object, zxv_as_text(key));
         if (!is_nothing(field)) {
           return field;
         }
@@ -868,7 +1010,7 @@ static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
         /* Named members (including a Buffer's own prototype) use normal ZX
          * lookup. Only numeric element access translates the index base. */
         if (is_kind(key, T_STRING)) {
-          return zxv_get(object, zxv_as_text(key));
+          return native_result(zxv_get(object, zxv_as_text(key)));
         }
         return sequence_item(object, key, zxv_as_number(length));
       }
@@ -876,13 +1018,13 @@ static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
         if (!is_kind(key, T_STRING)) {
           return undefined();
         }
-        return zxv_get(object, zxv_as_text(key));
+        return native_result(zxv_get(object, zxv_as_text(key)));
       }
       if (type == T_USERDATA && !is_nothing(zxv_userdata_state(object))) {
         if (!is_kind(key, T_STRING)) {
           return undefined();
         }
-        return zxv_get(zxv_userdata_state(object), zxv_as_text(key));
+        return native_result(zxv_get(zxv_userdata_state(object), zxv_as_text(key)));
       }
       handler = metamethod(object, "__index");
       if (is_nothing(handler)) {
@@ -955,12 +1097,12 @@ static zx_value set_index_entry(zx_value object, zx_value key, zx_value value) {
         if (!is_kind(key, T_STRING)) {
           return record_key_error(key);
         }
-        zxv_set(object, zxv_as_text(key), value);
+        zxv_set(object, zxv_as_text(key), foreign_value(value));
         return undefined();
       }
       if (sequence) {
         if (type == T_USERDATA && is_kind(key, T_STRING)) {
-          zxv_set(object, zxv_as_text(key), value);
+          zxv_set(object, zxv_as_text(key), foreign_value(value));
           return undefined();
         }
         double number = zxv_as_number(key);
@@ -968,7 +1110,7 @@ static zx_value set_index_entry(zx_value object, zx_value key, zx_value value) {
             floor(number) != number || number < 1.0) {
           return operation_error("ZX arrays take positive integer keys", "", "", "");
         }
-        zxv_set(object, zxv_number(number - 1.0), value);
+        zxv_set(object, zxv_number(number - 1.0), foreign_value(value));
         return undefined();
       }
       handler = metamethod(object, "__newindex");
@@ -1866,35 +2008,6 @@ static zx_value pack_entry(zx_value values) {
   return zxv_pack(values);
 }
 
-/* Foreign callers see one result, decoded text and an ordinary callable.
- * Lua result packs and tail requests stay inside this module boundary. */
-static zx_value foreign_value(zx_value value);
-
-static zx_value foreign_call(zx_value function, zx_value arguments) {
-  unsigned count = (unsigned)zxv_length(arguments);
-  zx_value values = zxv_array();
-  for (unsigned i = 0; i < count; i++) {
-    lua_store(values, i, lua_as_bytes(lua_slot(arguments, i)));
-  }
-  return foreign_value(first(lua_invoke(function, values)));
-}
-
-static zx_value foreign_value(zx_value value) {
-  if (is_kind(value, T_STRING)) {
-    return zxv_as_text(value);
-  }
-  if (is_kind(value, T_FUNCTION)) {
-    zx_value key = zxv_string("[[ziran/lua:foreign]]");
-    zx_value wrapper = zxv_get(value, key);
-    if (!is_kind(wrapper, T_FUNCTION)) {
-      wrapper = zxv_bind(foreign_call, value);
-      zxv_set(value, key, wrapper);
-    }
-    return wrapper;
-  }
-  return value;
-}
-
 static zx_value foreign_table(zx_value object) {
   return zxv_boolean(lua_is_table(object));
 }
@@ -1922,7 +2035,7 @@ static zx_value foreign_has(zx_value object, zx_value key) {
 }
 
 static zx_value foreign_set(zx_value object, zx_value key, zx_value value) {
-  lua_table_set(object, foreign_key(key), lua_as_bytes(value));
+  lua_table_set(object, foreign_key(key), native_value(value));
   return value;
 }
 
@@ -1930,6 +2043,9 @@ static void zx_module_init(void) {
   field_hints = zxv_array();
   lua_store(field_hints, FIELD_HINTS * FIELD_WIDTH - 1, undefined());
   no_values = zxv_pack(zxv_array());
+  library_seen = zxv_array();
+  lua_store(library_seen, LIBRARY_SEEN - 1, undefined());
+  zxv_export("foreign", zxv_callback(foreign_value));
   zxv_export("foreign_table", zxv_callback(foreign_table));
   zxv_export("foreign_get", zxv_callback(foreign_get));
   zxv_export("foreign_has", zxv_callback(foreign_has));

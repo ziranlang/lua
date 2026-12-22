@@ -343,8 +343,9 @@ static zx_value lua_as_bytes(zx_value value) {
   return result;
 }
 
-/* A Lua string may contain embedded NULs. Decode the whole byte span at
- * the language boundary and leave non-string table entries untouched. */
+/* The text a Lua string means to other languages. Valid UTF-8 becomes text,
+ * embedded NULs included. Bytes that are not UTF-8 stay exactly as they are,
+ * so no byte is replaced or lost, and other values pass through. */
 static zx_value lua_as_text(zx_value value) {
   if ((int)zxv_value_type(value) != T_STRING || !zxv_is_bytes(value)) {
     return value;
@@ -357,6 +358,12 @@ static zx_value lua_as_text(zx_value value) {
   }
   zx_value text = zxv_string_from_utf8(bytes, length);
   free(bytes);
+  /* Decoding replaces what it cannot read with U+FFFD. Text that has one is
+   * valid only when it encodes back to the same bytes. */
+  if (zxv_find(text, zxv_string("\357\277\275"), 0.0) >= 0.0 &&
+      !zxv_same(lua_as_bytes(text), value)) {
+    return value;
+  }
   return text;
 }
 
@@ -492,7 +499,6 @@ static zx_value lua_call3(zx_value function, zx_value a, zx_value b, zx_value c)
 #undef zxv_sequence_length
 #undef zxv_tail_request
 #undef zxv_invoke_values
-#undef zxv_function_field
 #define zxv_table_new lua_table_new
 #define zxv_table_get lua_table_get
 #define zxv_table_set lua_table_set
@@ -510,5 +516,4 @@ static zx_value lua_call3(zx_value function, zx_value a, zx_value b, zx_value c)
 #define zxv_sequence_length lua_sequence_length
 #define zxv_tail_request lua_tail_request
 #define zxv_invoke_values lua_invoke
-#define zxv_function_field zxv_get
 #endif
