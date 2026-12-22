@@ -3,7 +3,7 @@
 ## Unreleased
 
 - `pcall` and coroutines return the error of a call that is too deep as text with its position.
-- Link individual string and table functions and share numeric parsing, formatting, text conversion and its cache, argument errors, error positions and library metadata helpers; unused formatting, pattern replacement and sorting stay out of images.
+- Link individual string and table functions and share numeric parsing, formatting, text conversion and its cache, argument type classification and errors, error positions and library metadata helpers; unused formatting, pattern replacement and sorting stay out of images.
 - `require("ziran/lua/json").decode(text, null)` reads JSON into Lua tables in one C loop.
 - Other languages loop over a table's sequence, spread it and call list methods on it.
 - `string.gsub` with a single bracket class skips straight to the next match.

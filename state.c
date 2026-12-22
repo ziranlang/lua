@@ -1,7 +1,35 @@
 /* Shared Lua state is ordinary module data, owned and traced by the image. */
 #include <zx.h>
 
+/* Every collection has the Lua error name "table", without a brand lookup. */
+static zx_value lua_type_name(zx_value value) {
+  switch ((int)zxv_value_type(value)) {
+  case ZXV_UNDEFINED:
+  case ZXV_NULL:
+    return zxv_string("nil");
+  case ZXV_NUMBER:
+    return zxv_string("number");
+  case ZXV_BOOLEAN:
+    return zxv_string("boolean");
+  case ZXV_STRING:
+    return zxv_string("string");
+  case ZXV_ARRAY:
+  case ZXV_OBJECT:
+  case ZXV_TABLE:
+    return zxv_string("table");
+  case ZXV_FUNCTION:
+    return zxv_string("function");
+  case ZXV_USERDATA: {
+    zx_value name = zxv_userdata_class(value);
+    return zxv_same(name, zxv_string("fiber")) ? zxv_string("thread") : name;
+  }
+  default:
+    return zxv_string("value");
+  }
+}
+
 static void zx_module_init(void) {
+  zxv_export("type_name", zxv_callback(lua_type_name));
   zx_value metadata[2] = {zxv_array(), zxv_array()};
   zxv_export("metadata", zxv_array_from(metadata, 2));
   /* A shared cell: library.h creates its names table lazily in slot zero. */

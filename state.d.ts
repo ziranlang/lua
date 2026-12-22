@@ -2,3 +2,5 @@
 export declare const texts: unknown[];
 export declare const names: unknown[];
 export declare const metadata: any;
+
+export declare function type_name(...args: any[]): any;

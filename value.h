@@ -79,29 +79,9 @@ static unsigned copy_chars(zx_value text, char *out, unsigned capacity) {
 /* Lua type names for error text. The caller supplies the buffer used for
  * userdata class names, because one message can name two values. */
 static const char *type_name(zx_value value, char *buffer) {
-  switch (type_of(value)) {
-  case T_VOID:
-  case T_NULL:
-    return "nil";
-  case T_NUMBER:
-    return "number";
-  case T_BOOLEAN:
-    return "boolean";
-  case T_STRING:
-    return "string";
-  case T_ARRAY:
-  case T_OBJECT:
-  case T_TABLE:
-    return "table";
-  case T_FUNCTION:
-    return "function";
-  case T_USERDATA:
-    copy_chars(zxv_userdata_class(value), buffer, 64);
-    /* The engine's fibers carry Lua coroutines, which Lua calls threads. */
-    return strcmp(buffer, "fiber") ? buffer : "thread";
-  default:
-    return "value";
-  }
+  zx_value name = zxv_call1(zx_import("./state.c", "type_name"), value);
+  copy_chars(name, buffer, 64);
+  return buffer;
 }
 
 /* Lua's number formatting is linked once across all library families. */
