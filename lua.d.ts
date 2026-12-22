@@ -1,7 +1,21 @@
 // Generated from the ZX01 image descriptor table.
+export declare function pack(...args: any[]): any;
+
 export declare function values_fixed(...args: any[]): any;
 
 export declare function site(...args: any[]): any;
+
+export declare function method_found(...args: any[]): any;
+
+export declare function record(...args: any[]): any;
+
+export declare function length(...args: any[]): any;
+
+export declare const tail_library: any;
+
+export declare function tail_fixed(...args: any[]): any;
+
+export declare function result(...args: any[]): any;
 
 export declare function method_fixed(...args: any[]): any;
 
@@ -39,6 +53,8 @@ export declare function unary(...args: any[]): any;
 
 export declare function arith(...args: any[]): any;
 
+export declare function ascii_store(...args: any[]): any;
+
 export declare function set_index(...args: any[]): any;
 
 export declare function ascii_field(...args: any[]): any;
@@ -47,14 +63,10 @@ export declare function index(...args: any[]): any;
 
 export declare function for_number(...args: any[]): any;
 
-export declare function pack(...args: any[]): any;
+export declare function foreign_set(...args: any[]): any;
 
-export declare function closure(...args: any[]): any;
+export declare function foreign_has(...args: any[]): any;
 
-export declare function foreign_table(value: any): boolean;
+export declare function foreign_get(...args: any[]): any;
 
-export declare function foreign_get(value: any, key: any): any;
-
-export declare function foreign_has(value: any, key: any): boolean;
-
-export declare function foreign_set(value: any, key: any, item: any): any;
+export declare function foreign_table(...args: any[]): any;
