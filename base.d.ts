@@ -43,6 +43,8 @@ export declare function collectgarbage(...args: any[]): any;
 
 export declare function assert(...args: any[]): any;
 
+export declare const _VERSION: any;
+
 export declare function install(...args: any[]): any;
 
 export declare function globals(...args: any[]): any;
