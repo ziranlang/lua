@@ -21,24 +21,20 @@ static unsigned library_write(char *out, unsigned at, unsigned capacity,
  * call site (the ziran/lua site entry) when that site called one of them
  * under the same name, and names the function '?' when the site gives it no
  * name or did not call it, as Lua does. */
-static zx_value library_names;
-
 /* The names table shared by every family of the state: a closure's name
  * for argument errors and for telling library functions (C levels) from
  * adapter frames. state.c exports an empty cell; the first family to need
- * the table creates it in slot zero, and each family caches it. */
+ * the table creates it in slot zero. Read that one cell directly: per-family
+ * caches duplicate both the reference and all helpers that depend on it. */
 static zx_value library_shared_names(void) {
-  if (!is_kind(library_names, T_TABLE)) {
-    zx_value cell = zx_import("./state.c", "names");
-    zx_value table =
-        zxv_length(cell) >= 1.0 ? zxv_get(cell, zxv_number(0.0)) : undefined();
-    if (!is_kind(table, T_TABLE)) {
-      table = zxv_table_new(zxv_number(0.0), zxv_number(64.0));
-      zxv_append(cell, table);
-    }
-    library_names = table;
+  zx_value cell = zx_import("./state.c", "names");
+  zx_value table =
+      zxv_length(cell) >= 1.0 ? zxv_get(cell, zxv_number(0.0)) : undefined();
+  if (!is_kind(table, T_TABLE)) {
+    table = zxv_table_new(zxv_number(0.0), zxv_number(64.0));
+    zxv_append(cell, table);
   }
-  return library_names;
+  return table;
 }
 
 /* A Lua string with the bytes of NUL-terminated ASCII text. */

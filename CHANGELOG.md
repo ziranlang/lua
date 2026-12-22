@@ -3,7 +3,7 @@
 ## Unreleased
 
 - `pcall` and coroutines return the error of a call that is too deep as text with its position.
-- Link individual string and table functions and share number formatting across libraries; unused formatting, pattern replacement and sorting stay out of images.
+- Link individual string and table functions and share number formatting and library metadata helpers; unused formatting, pattern replacement and sorting stay out of images.
 - `require("ziran/lua/json").decode(text, null)` reads JSON into Lua tables in one C loop.
 - Tables that keep gaining and losing keys release the old ones and stay fast.
 - Other languages receive Lua strings as text when they are valid UTF-8, also in tables and callback results. Other bytes arrive unchanged, or raise an error where text is declared.

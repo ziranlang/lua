@@ -71,11 +71,12 @@ static zx_value library_argument_error(unsigned index, const char *function,
                                        const char *message) {
   zx_value label = zxv_string("?");
   int method = 0;
-  if (is_kind(library_shared_names(), T_TABLE)) {
+  zx_value names = library_shared_names();
+  if (is_kind(names, T_TABLE)) {
     zx_value site = zxv_call1(zx_import("./lua.c", "site"), undefined());
     zx_value callee = zxv_get(site, zxv_number(0.0));
-    zx_value own = is_kind(callee, T_FUNCTION) ? zxv_table_get(library_names, callee)
-                                               : undefined();
+    zx_value own =
+        is_kind(callee, T_FUNCTION) ? zxv_table_get(names, callee) : undefined();
     char text[64];
     if (is_kind(own, T_STRING)) {
       copy_chars(own, text, sizeof text);
