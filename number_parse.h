@@ -1,7 +1,11 @@
 /* Lua numeric coercion, included only by code that converts strings. */
 #ifndef ZIRAN_LUA_NUMBER_PARSE_H
 #define ZIRAN_LUA_NUMBER_PARSE_H
-#include "value.h"
+#include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <zx.h>
 #include "../math/decimal.h"
 
 /*strtod-equivalent conversion ---------------------------------------------*/
@@ -231,10 +235,10 @@ static const char *lua_number_scan(const char *text, char *digits, double *out) 
  * in one bulk copy, so a NUL byte ends it as Lua 5.1 reads C strings, and
  * any byte outside ASCII ends the number. Unsigned decimal integers of at
  * most fifteen digits take a direct exact path. */
-static int lua_string_number(zx_value value, double *out) {
+static int lua_parse_number(zx_value value, double *out) {
   char *text = zxv_utf8(value);
   if (!text) {
-    fail("not enough memory", "", "", "");
+    zxv_throw(zxv_string("not enough memory"));
     return 0;
   }
   size_t length = 0;
@@ -256,7 +260,7 @@ static int lua_string_number(zx_value value, double *out) {
   char *digits = length < sizeof small ? small : malloc(length + 1);
   if (!digits) {
     free(text);
-    fail("not enough memory", "", "", "");
+    zxv_throw(zxv_string("not enough memory"));
     return 0;
   }
   const char *start = text;

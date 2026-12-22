@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "levels.h"
-#include "number_parse.h"
+#include "number.h"
 
 typedef struct {
   const char *name;

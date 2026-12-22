@@ -28,7 +28,7 @@ static int site_method;
 
 #include "levels.h"
 #include "argument.h"
-#include "number_parse.h"
+#include "number.h"
 
 /* Operation entries are adapter frames, not Lua stack levels. Their errors
  * belong to the innermost Lua function, as luaG_runerror positions them. */

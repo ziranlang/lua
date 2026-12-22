@@ -190,7 +190,7 @@ opens after package. Hooks and `debug.debug` are not provided yet.
 
 ## Number parsing
 
-`lua_string_number` in `value.h` is Lua's one string-to-number conversion:
+`lua_string_number` in `number.h` is Lua's one string-to-number conversion:
 `tonumber`, arithmetic and numeric `for` coercion and the library
 families all use it. It accepts one C-locale `strtod` number with optional
 surrounding whitespace: decimal or hexadecimal significands with optional
@@ -199,7 +199,8 @@ an optional `(n-char-sequence)`, in any case and with a sign. LuaJIT's `0b`
 binary integers of at most 64 digits are accepted too. A NUL byte ends the
 text, as Lua 5.1 reads its strings as C text. Decimal and hexadecimal digits
 round once and exactly through the `ziran/math` decimal and radix cores,
-including subnormals and overflow to infinity. The string arrives in one
+including subnormals and overflow to infinity. The parser in `number_parse.c`
+is shared by arithmetic and the library families. The string arrives in one
 bulk copy (`zxv_utf8`). Plain decimal integers of up to fifteen digits, and
 decimals with at most fifteen significant digits and a scale within 22,
 convert in one pass with a single exact IEEE operation.

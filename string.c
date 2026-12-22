@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <zx.h>
 #include "library.h"
+#include "../math/decimal.h"
 #include "../text/pattern.h"
 
 /* Arguments ----------------------------------------------------------------*/

@@ -8,6 +8,7 @@
 #include <string.h>
 #include <zx.h>
 #include "library.h"
+#include "number_parse.h"
 
 enum { JSON_DEPTH = 64, JSON_MESSAGE = 96 };
 
