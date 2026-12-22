@@ -1016,6 +1016,16 @@ static zx_value method_missing(zx_value name) {
   return operation_error("attempt to call method '", text, "' (a nil", " value)");
 }
 
+/* A method of a list or view of another language, which gets its value separately. */
+static zx_value method_value(zx_value object, zx_value name) {
+  int type = (int)zxv_value_type(object);
+  if ((type == T_ARRAY || type == T_USERDATA) && is_kind(name, T_STRING) &&
+      is_kind(zxv_sequence_length(object), T_NUMBER)) {
+    return native_result(zxv_get(object, zxv_as_text(name)));
+  }
+  return index_value(object, name);
+}
+
 /* Method entries receive [object, name_text, arguments...]. The method is
  * looked up on the object; self leads the argument list. */
 static zx_value method_entry(zx_value mode, zx_value arguments) {
@@ -1026,7 +1036,7 @@ static zx_value method_entry(zx_value mode, zx_value arguments) {
   }
   zx_value object = list_item(arguments, list, 0);
   zx_value name = list_item(arguments, list, 1);
-  zx_value fn = index_value(object, name);
+  zx_value fn = method_value(object, name);
   if (is_nothing(fn)) {
     return method_missing(name);
   }
@@ -1074,11 +1084,34 @@ static zx_value method_fixed(zx_value code, zx_value object, zx_value name, zx_v
   if (count && is_kind(last, T_ARRAY) && zxv_is_pack(last)) {
     return method_entry(zxv_number(policy), fixed_list(object, name, a, b, c, count));
   }
-  zx_value fn = index_value(object, name);
+  zx_value fn = method_value(object, name);
   return method_run(policy, count, object, name, fn, a, b, c);
 }
 
 /* Indexing ----------------------------------------------------------------*/
+
+/* `list.push` as a function: like every Lua method, it takes its list first. */
+static zx_value member_method(zx_value name, zx_value arguments) {
+  zx_value self = zxv_get(arguments, zxv_number(0.0));
+  int type = (int)zxv_value_type(self);
+  zx_value method = undefined();
+  if (type == T_ARRAY || type == T_USERDATA) {
+    method = zxv_get(self, name);
+  }
+  if (!is_kind(method, T_FUNCTION)) {
+    char text[100];
+    copy_chars(name, text, sizeof text);
+    return operation_error("call ", text, " with a colon, as in value:", text);
+  }
+  unsigned count = (unsigned)zxv_length(arguments) - 1;
+  zx_value *items = malloc((count ? count : 1) * sizeof *items);
+  for (unsigned i = 0; i < count; i++) {
+    items[i] = zxv_get(arguments, zxv_number((double)i + 1.0));
+  }
+  zx_value rest = zxv_array_from(items, count);
+  free(items);
+  return zxv_call_receiver(method, self, rest);
+}
 
 static zx_value sequence_item(zx_value object, zx_value key, double length) {
   double number = zxv_as_number(key);
@@ -1427,7 +1460,10 @@ static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
         /* Named members (including a Buffer's own prototype) use normal ZX
          * lookup. Only numeric element access translates the index base. */
         if (is_kind(key, T_STRING)) {
-          return native_result(zxv_get(object, zxv_as_text(key)));
+          zx_value member = native_result(zxv_get(object, zxv_as_text(key)));
+          return is_kind(member, T_FUNCTION) && !zxv_is_closure(member)
+                     ? zxv_bind(member_method, zxv_as_text(key))
+                     : member;
         }
         return sequence_item(object, key, zxv_as_number(length));
       }
