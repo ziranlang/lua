@@ -17,9 +17,8 @@ export declare function loop_value(...args: any[]): any;
 
 export declare function loop_next(...args: any[]): any;
 
-export declare const no_values: any;
-
 export declare const tail_library: any;
+export declare const no_values: any;
 
 export declare function tail_fixed(...args: any[]): any;
 
@@ -27,15 +26,15 @@ export declare function result(...args: any[]): any;
 
 export declare function method_fixed(...args: any[]): any;
 
-export declare function call_fixed(...args: any[]): any;
-
-export declare function call_many(...args: any[]): any;
-
-export declare function chunk_add(...args: any[]): any;
+export declare function chunk_require(...args: any[]): any;
 
 export declare function chunk_new(...args: any[]): any;
 
-export declare function chunk_require(...args: any[]): any;
+export declare function chunk_add(...args: any[]): any;
+
+export declare function call_many(...args: any[]): any;
+
+export declare function call_fixed(...args: any[]): any;
 
 export declare function math_open(...args: any[]): any;
 
@@ -78,6 +77,8 @@ export declare function ascii_field(...args: any[]): any;
 export declare function index(...args: any[]): any;
 
 export declare function for_number(...args: any[]): any;
+
+export declare function foreign_list(...args: any[]): any;
 
 export declare function foreign_set(...args: any[]): any;
 
