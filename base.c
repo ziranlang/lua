@@ -601,7 +601,7 @@ static zx_value base_protected_results(zx_value outcome) {
   zx_value ok = zxv_get(outcome, zxv_number(0.0));
   zx_value result = zxv_get(outcome, zxv_number(1.0));
   if (!zxv_truth(ok)) {
-    return base_values(zxv_boolean(0), result);
+    return base_values(zxv_boolean(0), library_caught(result));
   }
   if (!(is_kind(result, T_ARRAY) && zxv_is_pack(result))) {
     return base_values(zxv_boolean(1), result);
@@ -644,7 +644,8 @@ static zx_value base_pcall(zx_value context, zx_value arguments) {
  * A handler failure becomes Lua's fixed error value. This nested protection
  * unwinds handler frames while keeping the original failing body visible. */
 static zx_value xpcall_handler(zx_value handler, zx_value arguments) {
-  zx_value items[] = {handler, library_text(""), zxv_get(arguments, zxv_number(0.0))};
+  zx_value items[] = {handler, library_text(""),
+                      library_caught(zxv_get(arguments, zxv_number(0.0)))};
   zx_value state = zxv_array_from(items, 3);
   zx_value outcome = zxv_protect(zxv_bind(pcall_body, state));
   if (!zxv_truth(zxv_get(outcome, zxv_number(0.0)))) {

@@ -104,7 +104,7 @@ static zx_value coroutine_run(zx_value co, zx_value values) {
   zx_value outcome = zxv_fiber_resume(co, values);
   zx_value crossed = zxv_get(outcome, zxv_number(1.0));
   if (zxv_as_number(zxv_get(outcome, zxv_number(0.0))) == FIBER_RAISED) {
-    zx_value items[2] = {zxv_boolean(0), crossed};
+    zx_value items[2] = {zxv_boolean(0), library_caught(crossed)};
     return library_values(items, 2);
   }
   return coroutine_success(crossed);

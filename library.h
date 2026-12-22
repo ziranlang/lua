@@ -31,6 +31,35 @@ static zx_value library_raise(zx_value message) {
   return undefined();
 }
 
+/* The error a protected call hands to Lua. The engine throws an object for a
+ * call that is too deep. Lua gets its message after the position of the
+ * function that made the call, like the error of any other operation. */
+static zx_value library_caught(zx_value error) {
+  if (!is_kind(error, T_OBJECT)) {
+    return error;
+  }
+  char text[640];
+  zx_value message = zxv_get(error, zxv_string("message"));
+  if (!is_kind(message, T_STRING)) {
+    return error;
+  }
+  copy_chars(message, text, sizeof text);
+  if (strcmp(text, "stack overflow (function call depth exceeded)")) {
+    return error;
+  }
+  /* The first frame is a line of the form "    at name (file:line)". */
+  copy_chars(zxv_get(error, zxv_string("stack")), text, sizeof text);
+  char *frame = strstr(text, "\n    at ");
+  char *start = frame ? strchr(frame, '(') : NULL;
+  char *end = start ? strchr(start, ')') : NULL;
+  if (!end) {
+    return zxv_as_bytes(message);
+  }
+  *end = 0;
+  return zxv_concat(zxv_concat(library_text(start + 1), library_text(": ")),
+                    zxv_as_bytes(message));
+}
+
 static zx_value library_error(const char *message) {
   return library_raise(library_text(message));
 }
