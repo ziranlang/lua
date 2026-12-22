@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add entries for calls, tail calls, fields and records with up to three fixed
+  arguments, so ordinary Lua calls no longer build an argument list.
+
 - Add `xpcall` to the base library. The message handler runs before the
   failing frames unwind and returns its first result, extra arguments go to
   the body, and a failing handler reports `error in error handling`.

@@ -126,7 +126,8 @@ static double lua_environment_capture(zx_value function) {
   if (!lua_is_function(function)) {
     return -1.0;
   }
-  return zxv_as_number(zxv_get(function, zxv_string("[[ziran/lua:environment]]")));
+  /* Every Lua function's last capture is its environment cell. */
+  return zxv_as_number(zxv_get(zxv_function_info(function), zxv_number(5.0))) - 1.0;
 }
 
 /* A Lua function's environment, or nothing for any other function. */

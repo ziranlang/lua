@@ -92,8 +92,10 @@ static void describe(zx_value name, zx_value value, char *out) {
 
 static zx_value test_entry(zx_value value) {
   int type = (int)zxv_value_type(value);
-  return zxv_boolean(!(type == T_VOID || type == T_NULL ||
-                       (type == T_BOOLEAN && zxv_as_number(value) == 0.0)));
+  if (type == T_BOOLEAN) {
+    return value;
+  }
+  return zxv_boolean(type != T_VOID && type != T_NULL);
 }
 
 static zx_value metamethod(zx_value value, const char *event) {
@@ -420,6 +422,12 @@ static zx_value tail_entry(zx_value context, zx_value arguments) {
   return tail_body(arguments);
 }
 
+/* A Lua function's array result: follow tail requests, then apply the
+ * caller's policy (0 first, 1 all). */
+static zx_value result_entry(zx_value policy, zx_value result) {
+  return array_result(result, (int)zxv_as_number(policy));
+}
+
 /* The array a variadic call entry receives: [head, name_text, arguments...]. */
 static zx_value fixed_list(zx_value head, zx_value name, zx_value a, zx_value b,
                            zx_value c, unsigned count) {
@@ -465,6 +473,29 @@ static zx_value call_fixed(zx_value code, zx_value fn, zx_value name, zx_value a
                     : count == 2 ? zxv_invoke(fn, a, b)
                                  : zxv_invoke(fn, a, b, c);
   return (int)zxv_value_type(result) == T_ARRAY ? array_result(result, policy) : result;
+}
+
+/* A tail call with at most three single arguments. A Lua callee's request
+ * reuses one array: the caller consumes it before anything else can run. */
+static zx_value tail_request;
+
+static zx_value tail_fixed(zx_value count, zx_value fn, zx_value name, zx_value a,
+                           zx_value b, zx_value c) {
+  if (!lua_is_function(fn)) {
+    return tail_entry(undefined(),
+                      fixed_list(fn, name, a, b, c, (unsigned)zxv_as_number(count)));
+  }
+  if (!is_kind(tail_request, T_ARRAY)) {
+    tail_request = zxv_array();
+    lua_store(tail_request, LUA_TAIL_LENGTH - 1, undefined());
+    lua_store(tail_request, 0, zxv_number(LUA_TAIL_BRAND));
+  }
+  lua_store(tail_request, 1, fn);
+  lua_store(tail_request, 2, count);
+  lua_store(tail_request, 3, a);
+  lua_store(tail_request, 4, b);
+  lua_store(tail_request, 5, c);
+  return tail_request;
 }
 
 /* A method call after its lookup. ITEMS holds self and then the arguments;
@@ -617,42 +648,56 @@ enum { FIELD_HINTS = 256, SHORT_FIELD = 64, FIELD_WIDTH = 4 };
 
 static zx_value field_hints;
 
-/* ASCII literals have identical text and byte spellings. Their pool index
- * only selects a hint, never a table slot. Chunks can reuse indices, tables
- * can grow, and the same expression can see unrelated receivers. Check the
- * live key before every hit and retain only numeric offsets. */
-enum { LITERAL_SLOTS = 1024 };
+/* ASCII literals have identical text and byte spellings, so the frontend
+ * passes a field's hash with its text. Probe the first few slots here: the
+ * live key decides every hit, and an unused slot ends the search as it does
+ * in lua_hash_slot. Longer chains take the ordinary table path. A separate
+ * name for each slot's key lets a caller run the probes without a frame. */
+enum { FIELD_HIT, FIELD_UNUSED, FIELD_FAR };
 
-static zx_value literal_slots;
+#define FIELD_PROBE(keys, key, mask, slot, found, at, item, next)                      \
+  unsigned at = (slot) & (mask);                                                       \
+  zx_value item = lua_slot(keys, at);                                                  \
+  if (zxv_same(item, key)) {                                                           \
+    slot = at;                                                                         \
+    found = FIELD_HIT;                                                                 \
+  } else if (lua_absent(item)) {                                                       \
+    slot = at;                                                                         \
+    found = FIELD_UNUSED;                                                              \
+  } else {                                                                             \
+    next                                                                               \
+  }
+
+#define FIELD_SEARCH(keys, key, mask, slot, found)                                     \
+  FIELD_PROBE(                                                                         \
+      keys, key, mask, slot, found, at0, item0, slot = at0 + 1; FIELD_PROBE(           \
+          keys, key, mask, slot, found, at1, item1, slot = at1 + 1;                    \
+          FIELD_PROBE(keys, key, mask, slot, found, at2, item2, slot = at2 + 1;        \
+                      FIELD_PROBE(keys, key, mask, slot, found, at3, item3, ;))))
 
 static zx_value ascii_field(zx_value object, zx_value key, zx_value name,
-                            zx_value literal) {
+                            zx_value hash) {
   if (!lua_is_table(object)) {
     return index_entry(object, key, name);
   }
-  double id = zxv_as_number(literal);
-  if (!(id >= 0.0 && id < 4294967296.0)) {
-    return index_entry(object, key, name);
-  }
-  unsigned at = (unsigned)id & (LITERAL_SLOTS - 1);
-  zx_value hints = literal_slots;
   zx_value keys = lua_slot(object, 2);
-  zx_value hint = lua_slot(hints, at);
-  unsigned capacity = (unsigned)zxv_length(keys);
-  unsigned slot = is_kind(hint, T_NUMBER) ? (unsigned)zxv_as_number(hint) : capacity;
-  if (slot >= capacity || !zxv_same(lua_slot(keys, slot), key)) {
-    slot = lua_hash_slot(keys, key, lua_key_hash(key));
-    if (slot >= capacity || lua_absent(lua_slot(keys, slot))) {
-      return index_entry(object, key, name);
+  unsigned mask = (unsigned)zxv_length(keys) - 1;
+  unsigned slot = (unsigned)zxv_as_number(hash);
+  int found = FIELD_FAR;
+  FIELD_SEARCH(keys, key, mask, slot, found)
+  if (found == FIELD_HIT) {
+    zx_value value = lua_slot(lua_slot(object, 3), slot);
+    if (!is_nothing(value)) {
+      return value;
     }
-    lua_store(hints, at, zxv_number((double)slot));
-  }
-  zx_value value = lua_slot(lua_slot(object, 3), slot);
-  if (is_nothing(value)) {
-    /* Deleted keys remain in the span for next. A miss can invoke __index. */
+  } else if (found == FIELD_FAR) {
     return index_entry(object, key, name);
   }
-  return value;
+  /* Only a metatable can supply a missing field. */
+  if (is_nothing(lua_slot(object, 4))) {
+    return undefined();
+  }
+  return index_entry(object, key, name);
 }
 
 /* The middle unit separates equal-length names with the same prefix and
@@ -694,6 +739,10 @@ static zx_value field_access(zx_value table, zx_value text, unsigned at, int wri
   }
   if (lua_absent(lua_slot(keys, slot))) {
     if (!write || lua_absent(value)) {
+      return undefined();
+    }
+    if (lua_hash_crowded(keys, slot, hash)) {
+      zxv_table_set(table, key, value);
       return undefined();
     }
     lua_store(keys, slot, key);
@@ -821,17 +870,30 @@ static zx_value set_index_entry(zx_value object, zx_value key, zx_value value) {
   for (int loop = 0; loop < 100; loop++) {
     zx_value handler;
     if (lua_is_table(object)) {
-      zx_value metatable = lua_slot(object, 4);
-      if (is_nothing(metatable)) {
-        if (is_kind(key, T_NUMBER)) {
-          double index = zxv_as_number(key);
-          zx_value dense = lua_slot(object, 1);
-          if (lua_dense_contains(dense, index)) {
-            lua_store(dense, (unsigned)index - 1,
-                      lua_absent(value) ? undefined() : value);
+      /* A present dense entry always accepts a raw assignment. Only a hole
+       * can delegate the write through __newindex. */
+      if ((int)zxv_value_type(key) == T_NUMBER) {
+        double index = zxv_as_number(key);
+        zx_value dense = lua_slot(object, 1);
+        if (lua_dense_contains(dense, index)) {
+          unsigned slot = (unsigned)index - 1;
+          if (!lua_absent(lua_slot(dense, slot)) || is_nothing(lua_slot(object, 4))) {
+            lua_store(dense, slot, lua_absent(value) ? undefined() : value);
+            return undefined();
+          }
+        } else if (index == zxv_length(dense) + 1.0 && index <= 1000000.0 &&
+                   !lua_absent(value) && is_nothing(lua_slot(object, 4))) {
+          /* Append, unless the hash part may hold this index. */
+          zx_value keys = lua_slot(object, 2);
+          if (lua_absent(
+                  lua_slot(keys, (unsigned)index & ((unsigned)zxv_length(keys) - 1)))) {
+            lua_store(dense, (unsigned)index - 1, value);
             return undefined();
           }
         }
+      }
+      zx_value metatable = lua_slot(object, 4);
+      if (is_nothing(metatable)) {
         plain_store(object, key, value);
         return undefined();
       }
@@ -882,6 +944,88 @@ static zx_value set_index_entry(zx_value object, zx_value key, zx_value value) {
     object = handler;
   }
   return operation_error("loop in settable", "", "", "");
+}
+
+/* Assign to an ASCII field. A present field takes a new value in place:
+ * neither __newindex nor the key set is involved. New fields and removals
+ * use the ordinary assignment. */
+static zx_value ascii_store(zx_value object, zx_value key, zx_value value,
+                            zx_value hash) {
+  if (!lua_is_table(object) || lua_absent(value)) {
+    return set_index_entry(object, key, value);
+  }
+  zx_value keys = lua_slot(object, 2), values = lua_slot(object, 3);
+  unsigned mask = (unsigned)zxv_length(keys) - 1;
+  unsigned slot = (unsigned)zxv_as_number(hash);
+  int found = FIELD_FAR;
+  FIELD_SEARCH(keys, key, mask, slot, found)
+  if (found == FIELD_HIT) {
+    zx_value current = lua_slot(values, slot);
+    if (!lua_absent(current)) {
+      lua_store(values, slot, value);
+      return undefined();
+    }
+  }
+  if (found != FIELD_UNUSED || !is_nothing(lua_slot(object, 4))) {
+    return set_index_entry(object, key, value);
+  }
+  /* The search ended at an unused slot, which takes the new field. */
+  lua_store(keys, slot, key);
+  lua_store(values, slot, value);
+  return undefined();
+}
+
+static zx_value unary_entry(zx_value op_value, zx_value a);
+
+/* The length of a sequence that ends with its dense storage: the last dense
+ * item is present and the hash part cannot hold the next index. */
+static zx_value length_entry(zx_value value) {
+  if (lua_is_table(value)) {
+    zx_value dense = lua_slot(value, 1), keys = lua_slot(value, 2);
+    double size = zxv_length(dense);
+    if (size > 0.0 && !lua_absent(lua_slot(dense, (unsigned)size - 1)) &&
+        lua_absent(
+            lua_slot(keys, ((unsigned)size + 1) & ((unsigned)zxv_length(keys) - 1)))) {
+      return zxv_number(size);
+    }
+  }
+  return unary_entry(zxv_number(2.0), value);
+}
+
+/* A record constructor: text keys the frontend hashed, each with its value. */
+static zx_value record_entry(zx_value context, zx_value arguments) {
+  (void)context;
+  unsigned count = (unsigned)zxv_length(arguments);
+  zx_value table = lua_table_new(zxv_number(0.0), zxv_number((double)(count / 3)));
+  zx_value keys = lua_slot(table, 2), values = lua_slot(table, 3);
+  for (unsigned i = 0; i < count; i += 3) {
+    zx_value value = lua_slot(arguments, i + 2);
+    if (!lua_absent(value)) {
+      zx_value key = lua_slot(arguments, i);
+      unsigned slot =
+          lua_hash_slot(keys, key, (unsigned)zxv_as_number(lua_slot(arguments, i + 1)));
+      lua_store(keys, slot, key);
+      lua_store(values, slot, value);
+    }
+  }
+  return table;
+}
+
+/* A method call whose callee the site already read. */
+static zx_value method_found(zx_value code, zx_value object, zx_value name, zx_value fn,
+                             zx_value a, zx_value b, zx_value c) {
+  unsigned value = (unsigned)zxv_as_number(code);
+  int policy = (int)(value >> 2);
+  unsigned count = value & 3u;
+  if (is_nothing(fn)) {
+    return method_missing(name);
+  }
+  zx_value *items = malloc(4 * sizeof *items);
+  items[0] = object;
+  items[1] = a;
+  items[2] = b;
+  items[3] = c;
+  return method_call(policy, fn, name, items, count + 1);
 }
 
 /* Arithmetic, comparison and concatenation --------------------------------*/
@@ -1250,8 +1394,14 @@ static zx_value values_entry(zx_value context, zx_value arguments) {
 
 /* The fixed form of values: COUNT single values as a result pack, like
    call_fixed. A last value that is itself a pack expands as in values. */
+/* The results of every function that returns nothing. Packs are read only. */
+static zx_value no_values;
+
 static zx_value values_fixed(zx_value count_value, zx_value a, zx_value b, zx_value c) {
   unsigned count = (unsigned)zxv_as_number(count_value) & 3u;
+  if (count == 0) {
+    return no_values;
+  }
   zx_value last = count == 1 ? a : count == 2 ? b : c;
   zx_value *items = malloc(3 * sizeof *items);
   items[0] = a;
@@ -1652,11 +1802,6 @@ static zx_value pack_entry(zx_value values) {
   return zxv_pack(values);
 }
 
-static zx_value closure_entry(zx_value function, zx_value environment) {
-  zxv_set(function, zxv_string("[[ziran/lua:environment]]"), environment);
-  return function;
-}
-
 /* Foreign callers see one result, decoded text and an ordinary callable.
  * Lua result packs and tail requests stay inside this module boundary. */
 static zx_value foreign_value(zx_value value);
@@ -1720,8 +1865,7 @@ static zx_value foreign_set(zx_value object, zx_value key, zx_value value) {
 static void zx_module_init(void) {
   field_hints = zxv_array();
   lua_store(field_hints, FIELD_HINTS * FIELD_WIDTH - 1, undefined());
-  literal_slots = zxv_array();
-  lua_store(literal_slots, LITERAL_SLOTS - 1, undefined());
+  no_values = zxv_pack(zxv_array());
   zxv_export("foreign_table", zxv_callback(foreign_table));
   zxv_export("foreign_get", zxv_callback(foreign_get));
   zxv_export("foreign_has", zxv_callback(foreign_has));
@@ -1730,6 +1874,7 @@ static void zx_module_init(void) {
   zxv_export("index", zxv_callback(index_entry));
   zxv_export("ascii_field", zxv_callback(ascii_field));
   zxv_export("set_index", zxv_callback(set_index_entry));
+  zxv_export("ascii_store", zxv_callback(ascii_store));
   zxv_export("arith", zxv_callback(arith_entry));
   zxv_export("unary", zxv_callback(unary_entry));
   zxv_export("compare", zxv_callback(compare_entry));
@@ -1748,8 +1893,12 @@ static void zx_module_init(void) {
   zxv_export("math_open", zxv_bind(math_open, undefined()));
   zxv_export("call_fixed", zxv_callback(call_fixed));
   zxv_export("method_fixed", zxv_callback(method_fixed));
+  zxv_export("result", zxv_callback(result_entry));
+  zxv_export("tail_fixed", zxv_callback(tail_fixed));
+  zxv_export("length", zxv_callback(length_entry));
+  zxv_export("record", zxv_bind(record_entry, undefined()));
+  zxv_export("method_found", zxv_callback(method_found));
   zxv_export("site", zxv_callback(site_entry));
   zxv_export("values_fixed", zxv_callback(values_fixed));
   zxv_export("pack", zxv_callback(pack_entry));
-  zxv_export("closure", zxv_callback(closure_entry));
 }

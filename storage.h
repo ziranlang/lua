@@ -54,19 +54,25 @@ static zx_value lua_table_new(zx_value array_hint, zx_value record_hint) {
   if (!(n >= 0.0 && n <= 1000000.0 && h >= 0.0 && h <= 1000000.0)) {
     zxv_throw(zxv_string("table size overflow"));
   }
-  zx_value dense = zxv_array(), keys = zxv_array(), values = zxv_array();
+  zx_value dense = zxv_array();
   if (n > 0.0) {
     lua_store(dense, (unsigned)n - 1, zxv_undefined());
   }
-  unsigned capacity = 4;
+  zx_value none = zxv_undefined();
+  if (h <= 2.0) {
+    /* The common small table needs no resizing and no linear memory. */
+    return zxv_list(zxv_number(LUA_STORAGE_BRAND), dense,
+                    zxv_list(none, none, none, none), zxv_list(none, none, none, none),
+                    none);
+  }
+  zx_value keys = zxv_array(), values = zxv_array();
+  unsigned capacity = 8;
   while ((double)(capacity / 2) < h) {
     capacity *= 2;
   }
-  lua_store(keys, capacity - 1, zxv_undefined());
-  lua_store(values, capacity - 1, zxv_undefined());
-  zx_value fields[5] = {zxv_number(LUA_STORAGE_BRAND), dense, keys, values,
-                        zxv_undefined()};
-  return zxv_array_from(fields, 5);
+  lua_store(keys, capacity - 1, none);
+  lua_store(values, capacity - 1, none);
+  return zxv_list(zxv_number(LUA_STORAGE_BRAND), dense, keys, values, none);
 }
 
 static unsigned lua_hash_slot(zx_value keys, zx_value key, unsigned hash) {
@@ -123,6 +129,19 @@ static void lua_hash_grow(zx_value table) {
   lua_store(table, 3, values);
 }
 
+/* Whether a new key would land far from its first slot in a table that is
+ * more than half full. Growing it then keeps every search short. */
+static int lua_hash_crowded(zx_value keys, unsigned slot, unsigned hash) {
+  unsigned capacity = (unsigned)zxv_length(keys), used = 0;
+  if (((slot - hash) & (capacity - 1)) < 4) {
+    return 0;
+  }
+  for (unsigned i = 0; i < capacity; i++) {
+    used += !lua_absent(lua_slot(keys, i));
+  }
+  return used > capacity / 2;
+}
+
 static void lua_table_set(zx_value table, zx_value key, zx_value value) {
   if (!lua_is_table(table)) {
     zxv_throw(zxv_string("table expected"));
@@ -158,7 +177,9 @@ static void lua_table_set(zx_value table, zx_value key, zx_value value) {
   for (;;) {
     zx_value keys = lua_slot(table, 2);
     unsigned slot = lua_hash_slot(keys, key, hash);
-    if (slot < (unsigned)zxv_length(keys)) {
+    if (slot < (unsigned)zxv_length(keys) &&
+        !(!lua_absent(value) && lua_absent(lua_slot(keys, slot)) &&
+          lua_hash_crowded(keys, slot, hash))) {
       if (!lua_absent(value) || !lua_absent(lua_slot(keys, slot))) {
         lua_store(keys, slot, key);
         lua_store(lua_slot(table, 3), slot, value);
@@ -273,7 +294,7 @@ static void lua_value_set_meta(zx_value value, zx_value meta) {
 }
 
 static int lua_is_pack(zx_value value) {
-  return (int)zxv_value_type(value) == T_ARRAY &&
+  return (int)zxv_value_type(value) == T_ARRAY && !lua_is_table(value) &&
          zxv_same(zxv_get(value, zxv_string("[[ziran/lua:pack]]")), zxv_boolean(1));
 }
 
@@ -379,25 +400,39 @@ static zx_value lua_sequence_length(zx_value value) {
   return zxv_undefined();
 }
 
+/* A tail request: brand, callee, argument count and up to three arguments.
+ * A negative count means the fourth field holds the whole argument array. */
+enum { LUA_TAIL_BRAND = 1515736150, LUA_TAIL_LENGTH = 6 };
+
 static zx_value lua_tail_request(zx_value function, zx_value arguments) {
-  zx_value fields[2] = {function, arguments};
-  zx_value request = zxv_array_from(fields, 2);
-  zxv_set(request, zxv_string("[[ziran/lua:tail]]"), zxv_boolean(1));
-  return request;
+  zx_value none = zxv_undefined();
+  return zxv_list(zxv_number(LUA_TAIL_BRAND), function, zxv_number(-1.0), arguments,
+                  none, none);
 }
 
-/* The frontend records which capture is the environment. This property is
- * module data; the runner neither creates nor interprets it. */
+/* Only the Lua frontend declares functions that return a result pack. */
 static int lua_is_function(zx_value function) {
-  return (int)zxv_value_type(function) == T_FUNCTION &&
-         (int)zxv_value_type(
-             zxv_get(function, zxv_string("[[ziran/lua:environment]]"))) == T_NUMBER;
+  return zxv_result_type(function) == 254.0;
 }
 
 static zx_value lua_finish_call(zx_value result) {
   while ((int)zxv_value_type(result) == T_ARRAY &&
-         zxv_same(zxv_get(result, zxv_string("[[ziran/lua:tail]]")), zxv_boolean(1))) {
-    result = zxv_invoke_values(lua_slot(result, 0), lua_slot(result, 1));
+         zxv_length(result) == (double)LUA_TAIL_LENGTH &&
+         zxv_same(lua_slot(result, 0), zxv_number(LUA_TAIL_BRAND))) {
+    /* Empty the request before its callee can make another in its place. */
+    zx_value fn = lua_slot(result, 1);
+    double count = zxv_as_number(lua_slot(result, 2));
+    zx_value a = lua_slot(result, 3), b = lua_slot(result, 4), c = lua_slot(result, 5);
+    zx_value none = zxv_undefined();
+    lua_store(result, 1, none);
+    lua_store(result, 3, none);
+    lua_store(result, 4, none);
+    lua_store(result, 5, none);
+    result = count < 0.0    ? zxv_invoke_values(fn, a)
+             : count == 0.0 ? zxv_call0(fn)
+             : count == 1.0 ? zxv_call1(fn, a)
+             : count == 2.0 ? zxv_call2(fn, a, b)
+                            : zxv_call3(fn, a, b, c);
   }
   return result;
 }
