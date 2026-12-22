@@ -5,8 +5,18 @@
 - `pcall` and coroutines return the error of a call that is too deep as text with its position.
 - Link individual string and table functions and share number formatting and library metadata helpers; unused formatting, pattern replacement and sorting stay out of images.
 - `require("ziran/lua/json").decode(text, null)` reads JSON into Lua tables in one C loop.
+- Other languages loop over a table's sequence, spread it and call list methods on it.
+- Most library calls, method calls and field reads take far fewer steps.
+- `table.sort`, `table.concat` and number-to-text conversion are faster.
+- A program can load its own Lua files by name with `chunk_add` and `chunk_new`.
+- Records made from tables list their keys in a fixed order, shorter names first, so `margin` no longer overrides `marginTop`.
+- `ipairs`, `pairs`, `next` and `unpack` take lists and records of other languages again, and the `table` functions now take them too.
+- Functions of built-in types, inherited static methods and static getters of other languages work again; a field they lack is `nil`.
+- Library functions, string methods and metamethod lookups are up to eight times faster.
+- `for ... in` with `pairs`, `ipairs` or `next` is about ten times faster on Lua tables.
 - Tables that keep gaining and losing keys release the old ones and stay fast.
 - Other languages receive Lua strings as text when they are valid UTF-8, also in tables and callback results. Other bytes arrive unchanged, or raise an error where text is declared.
+- Native code gets every result of a Lua callback again, so `ImageData:mapPixel` works.
 - Callbacks passed to other languages return one value, and a function field such as `name` or `call` is an error again.
 - Set `_VERSION`, use Lua 5.1's default `package.path`, and bring the host provider to any project.
 - `#` and numeric indexing work on byte and number arrays from other modules again.

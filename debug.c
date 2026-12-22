@@ -265,7 +265,7 @@ static zx_value debug_local(zx_value arguments, int set) {
   List list = list_of(arguments);
   double level = debug_integer(arguments, list, 0, name);
   double index = debug_integer(arguments, list, 1, name);
-  if (set && list.total < 3) {
+  if (set && list_total(list) < 3) {
     return library_argument_error(2, name, "value expected");
   }
   zx_value local = undefined();
@@ -304,7 +304,7 @@ static zx_value debug_upvalue(zx_value arguments, int set) {
     return library_type_error(arguments, list, 0, name, "function");
   }
   double index = debug_integer(arguments, list, 1, name);
-  if (set && list.total < 3) {
+  if (set && list_total(list) < 3) {
     return library_argument_error(2, name, "value expected");
   }
   if (index < 1 || index > debug_upvalues(function)) {
@@ -345,7 +345,7 @@ static int debug_environment_owner(zx_value value) {
 static zx_value debug_getfenv(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  if (!list.total) {
+  if (!list_total(list)) {
     return library_argument_error(0, "getfenv", "value expected");
   }
   zx_value target = library_argument(arguments, list, 0);
@@ -383,7 +383,7 @@ static zx_value debug_setfenv(zx_value context, zx_value arguments) {
 static zx_value debug_getmetatable(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  if (!list.total) {
+  if (!list_total(list)) {
     return library_argument_error(0, "getmetatable", "value expected");
   }
   zx_value metatable = zxv_value_meta(library_argument(arguments, list, 0));

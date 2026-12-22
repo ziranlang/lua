@@ -3,13 +3,130 @@
 #define ZIRAN_LUA_NUMBER_FORMAT_H
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 /*%.14g number formatting ---------------------------------------------------*/
 
+/* The exact decimal digits of a positive NUMBER in DIGITS, which holds 800, from
+ * its binary mantissa scaled in base-1e9 limbs. POINT receives the place of the
+ * decimal point. Returns the digit count. */
+static unsigned exact_digits(double number, char *digits, long *point) {
+  /* Exact form mantissa * 2^exponent. Halving and doubling are exact. */
+  double scaled = number;
+  int exponent = 0;
+  while (scaled >= 9007199254740992.0) {
+    scaled *= 0.5;
+    exponent++;
+  }
+  while (scaled < 4503599627370496.0) {
+    scaled += scaled;
+    exponent--;
+  }
+  uint64_t mantissa = (uint64_t)scaled;
+  /* Decimal limbs, least significant first, nine digits each. */
+  uint32_t limbs[96];
+  unsigned count = 0;
+  while (mantissa) {
+    limbs[count++] = (uint32_t)(mantissa % 1000000000u);
+    mantissa /= 1000000000u;
+  }
+  if (!count) {
+    limbs[count++] = 0;
+  }
+  for (int step = 0; step < exponent; step++) {
+    uint32_t carry = 0;
+    for (unsigned j = 0; j < count; j++) {
+      /* A limb reaches 999,999,999, so the product exceeds 32 bits. */
+      uint64_t value = (uint64_t)limbs[j] * 2u + carry;
+      limbs[j] = (uint32_t)(value % 1000000000u);
+      carry = (uint32_t)(value / 1000000000u);
+    }
+    if (carry) {
+      limbs[count++] = carry;
+    }
+  }
+  for (int step = 0; step < -exponent; step++) {
+    uint32_t carry = 0;
+    for (unsigned j = 0; j < count; j++) {
+      uint64_t value = (uint64_t)limbs[j] * 5u + carry;
+      limbs[j] = (uint32_t)(value % 1000000000u);
+      carry = (uint32_t)(value / 1000000000u);
+    }
+    if (carry) {
+      limbs[count++] = carry;
+    }
+  }
+  unsigned scale = exponent < 0 ? (unsigned)-exponent : 0;
+  unsigned total = 0;
+  {
+    uint32_t top = limbs[count - 1];
+    char reversed[10];
+    unsigned n = 0;
+    do {
+      reversed[n++] = (char)('0' + top % 10u);
+      top /= 10u;
+    } while (top);
+    while (n) {
+      digits[total++] = reversed[--n];
+    }
+  }
+  for (unsigned j = count - 1; j-- > 0;) {
+    uint32_t limb = limbs[j];
+    for (int k = 8; k >= 0; k--) {
+      digits[total + (unsigned)k] = (char)('0' + limb % 10u);
+      limb /= 10u;
+    }
+    total += 9;
+  }
+  *point = (long)total - (long)scale;
+  return total;
+}
+
+/* The shortest digits that read back as the positive NUMBER, from the runtime's
+ * own text. Rounding them to fourteen gives the same as rounding the exact value:
+ * a halfway point between the two would itself be the shortest text. Returns 0
+ * when the digits end exactly halfway, and for numbers below the normal range,
+ * whose shortest text has too few digits. */
+static unsigned shortest_digits(double number, char *digits, long *point) {
+  if (number < 2.2250738585072014e-308) {
+    return 0;
+  }
+  char *text = zxv_utf8(zxv_to_string(zxv_number(number)));
+  if (!text) {
+    return 0;
+  }
+  unsigned total = 0, at = 0;
+  long whole = 0;
+  int fraction = 0;
+  for (; text[at] == '.' || (text[at] >= '0' && text[at] <= '9'); at++) {
+    if (text[at] == '.') {
+      fraction = 1;
+    } else if (total || text[at] != '0') {
+      digits[total++] = text[at];
+      whole += !fraction;
+    } else {
+      whole -= fraction;
+    }
+  }
+  if (text[at] == 'e') {
+    long exponent = 0;
+    int negative = text[++at] == '-';
+    for (at++; text[at]; at++) {
+      exponent = exponent * 10 + (text[at] - '0');
+    }
+    whole += negative ? -exponent : exponent;
+  }
+  free(text);
+  *point = whole;
+  while (total && digits[total - 1] == '0') {
+    total--;
+  }
+  return total == 15 && digits[14] == '5' ? 0 : total;
+}
+
 /* Formats like C's "%.14g": fourteen significant digits, %e style when the
  * decimal exponent falls outside [-4, 14), trailing zeros removed, with
- * "nan", "inf" and signed zero. Guests cannot call snprintf, so digits
- * come exactly from the binary mantissa scaled in base-1e9 limbs. */
+ * "nan", "inf" and signed zero. Guests cannot call snprintf. */
 static unsigned format_number(double number, char *out) {
   union {
     double d;
@@ -65,77 +182,12 @@ static unsigned format_number(double number, char *out) {
     out[written] = 0;
     return written;
   }
-  /* Exact form mantissa * 2^exponent. Halving and doubling are exact. */
-  double scaled = negative ? -number : number;
-  int exponent = 0;
-  while (scaled >= 9007199254740992.0) {
-    scaled *= 0.5;
-    exponent++;
-  }
-  while (scaled < 4503599627370496.0) {
-    scaled += scaled;
-    exponent--;
-  }
-  uint64_t mantissa = (uint64_t)scaled;
-  /* Decimal limbs, least significant first, nine digits each. */
-  uint32_t limbs[96];
-  unsigned count = 0;
-  while (mantissa) {
-    limbs[count++] = (uint32_t)(mantissa % 1000000000u);
-    mantissa /= 1000000000u;
-  }
-  if (!count) {
-    limbs[count++] = 0;
-  }
-  unsigned scale = 0;
-  for (int step = 0; step < exponent; step++) {
-    uint32_t carry = 0;
-    for (unsigned j = 0; j < count; j++) {
-      /* A limb reaches 999,999,999, so the product exceeds 32 bits. */
-      uint64_t value = (uint64_t)limbs[j] * 2u + carry;
-      limbs[j] = (uint32_t)(value % 1000000000u);
-      carry = (uint32_t)(value / 1000000000u);
-    }
-    if (carry) {
-      limbs[count++] = carry;
-    }
-  }
-  for (int step = 0; step < -exponent; step++) {
-    uint32_t carry = 0;
-    for (unsigned j = 0; j < count; j++) {
-      uint64_t value = (uint64_t)limbs[j] * 5u + carry;
-      limbs[j] = (uint32_t)(value % 1000000000u);
-      carry = (uint32_t)(value / 1000000000u);
-    }
-    if (carry) {
-      limbs[count++] = carry;
-    }
-  }
-  scale = exponent < 0 ? (unsigned)-exponent : 0;
   char digits[800];
-  unsigned total = 0;
-  {
-    uint32_t top = limbs[count - 1];
-    char reversed[10];
-    unsigned n = 0;
-    do {
-      reversed[n++] = (char)('0' + top % 10u);
-      top /= 10u;
-    } while (top);
-    while (n) {
-      digits[total++] = reversed[--n];
-    }
+  long point = 0;
+  unsigned total = shortest_digits(integral, digits, &point);
+  if (!total) {
+    total = exact_digits(integral, digits, &point);
   }
-  for (unsigned j = count - 1; j-- > 0;) {
-    uint32_t limb = limbs[j];
-    for (int k = 8; k >= 0; k--) {
-      digits[total + (unsigned)k] = (char)('0' + limb % 10u);
-      limb /= 10u;
-    }
-    total += 9;
-  }
-  /* Decimal exponent of the leading digit. */
-  long point = (long)total - (long)scale;
   /* Round to fourteen digits, ties to even. */
   unsigned keep = total < 14 ? total : 14;
   int round_up = 0;

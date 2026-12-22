@@ -598,7 +598,7 @@ static zx_value package_module(zx_value context, zx_value arguments) {
     return package_raise_text("'module' not called from a Lua function", 1);
   }
   lua_set_environment(caller.function, module);
-  for (unsigned i = 1; i < list.total; i++) {
+  for (unsigned i = 1; i < list_total(list); i++) {
     package_invoke(library_argument(arguments, list, i), module);
   }
   return package_nothing();

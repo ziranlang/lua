@@ -315,7 +315,8 @@ static void lua_value_set_meta(zx_value value, zx_value meta) {
 }
 
 static int lua_is_pack(zx_value value) {
-  return (int)zxv_value_type(value) == T_ARRAY && !lua_is_table(value) &&
+  /* No table ever has this mark. */
+  return (int)zxv_value_type(value) == T_ARRAY &&
          zxv_same(zxv_get(value, zxv_string("[[ziran/lua:pack]]")), zxv_boolean(1));
 }
 
@@ -324,10 +325,7 @@ static zx_value lua_pack(zx_value values) {
   return values;
 }
 
-static zx_value lua_as_bytes(zx_value value) {
-  if ((int)zxv_value_type(value) != T_STRING || zxv_is_bytes(value)) {
-    return value;
-  }
+static zx_value lua_text_bytes(zx_value value) {
   unsigned length = (unsigned)zxv_length(value);
   unsigned char *bytes = malloc((size_t)length * 3 + 1);
   unsigned count = 0;
@@ -362,6 +360,38 @@ static zx_value lua_as_bytes(zx_value value) {
   zx_value result = zxv_bytes_from(bytes, count);
   free(bytes);
   return result;
+}
+
+/* Names and literals come back all the time, so the latest short text in each
+ * place keeps its bytes. */
+enum { LUA_SHORT_TEXT = 64, LUA_TEXTS = 64 };
+
+static zx_value lua_texts;
+
+static zx_value lua_as_bytes(zx_value value) {
+  if ((int)zxv_value_type(value) != T_STRING || zxv_is_bytes(value)) {
+    return value;
+  }
+  double length = zxv_length(value);
+  if (!(length > 0.0 && length <= LUA_SHORT_TEXT)) {
+    return lua_text_bytes(value);
+  }
+  if ((int)zxv_value_type(lua_texts) != T_ARRAY) {
+    lua_texts = zxv_array();
+    lua_store(lua_texts, LUA_TEXTS * 2 - 1, zxv_undefined());
+  }
+  zx_value texts = lua_texts;
+  unsigned at = 2 * (((unsigned)length * 31u +
+                      (unsigned)zxv_char_code(value, length - 1.0) * 17u +
+                      (unsigned)zxv_char_code(value, 0.0)) &
+                     (LUA_TEXTS - 1));
+  if (zxv_same(lua_slot(texts, at), value)) {
+    return lua_slot(texts, at + 1);
+  }
+  zx_value bytes = lua_text_bytes(value);
+  lua_store(texts, at, value);
+  lua_store(texts, at + 1, bytes);
+  return bytes;
 }
 
 /* The text a Lua string means to other languages. Valid UTF-8 becomes text,

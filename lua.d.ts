@@ -11,6 +11,14 @@ export declare function record(...args: any[]): any;
 
 export declare function length(...args: any[]): any;
 
+export declare function loop_function(...args: any[]): any;
+
+export declare function loop_value(...args: any[]): any;
+
+export declare function loop_next(...args: any[]): any;
+
+export declare const no_values: any;
+
 export declare const tail_library: any;
 
 export declare function tail_fixed(...args: any[]): any;
@@ -20,6 +28,14 @@ export declare function result(...args: any[]): any;
 export declare function method_fixed(...args: any[]): any;
 
 export declare function call_fixed(...args: any[]): any;
+
+export declare function call_many(...args: any[]): any;
+
+export declare function chunk_add(...args: any[]): any;
+
+export declare function chunk_new(...args: any[]): any;
+
+export declare function chunk_require(...args: any[]): any;
 
 export declare function math_open(...args: any[]): any;
 
@@ -70,5 +86,7 @@ export declare function foreign_has(...args: any[]): any;
 export declare function foreign_get(...args: any[]): any;
 
 export declare function foreign_table(...args: any[]): any;
+
+export declare function foreign_record(...args: any[]): any;
 
 export declare function foreign(...args: any[]): any;

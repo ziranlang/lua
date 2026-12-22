@@ -54,7 +54,9 @@ global at run time links every family: through `_G`, `getfenv`,
 `debug`, or a `require` that does not resolve at build time. Each family
 exports `open`, which the chunk prologue calls after the math family. It
 binds the family once per state with raw stores into the globals and
-`package.loaded`, and leaves provided environments unchanged.
+`package.loaded`, and leaves provided environments unchanged. `load`,
+`loadstring`, `loadfile`, `dofile` and `string.dump` are not available in
+0.12.0, so Lua files found on `package.path` cannot be loaded at run time.
 
 `base` holds the base library functions the adapter owns, so far
 `tonumber`. `bit` is LuaJIT's bit library. Arguments convert like `tonumber` and then
@@ -91,7 +93,11 @@ table, made on first use with `_G` naming itself and these functions bound;
 the chunk prologue starts from it. The functions are made once, so the
 globals and the module's `rawset`, `tonumber` and `tostring` exports are the
 same values, and `print` calls the global `tostring` only when a program
-replaced it. Raw reads and writes never run metamethods. `error` prefixes a
+replaced it. `ipairs`, `pairs`, `next`, `unpack`, `rawget` and `rawset` also
+take lists, records and number views of other languages: a list counts from 1,
+and a record keeps its own order, names that are indexes first. `setmetatable`
+takes Lua tables only, and a `Map`, which a Python dict also is, has no fields
+for Lua; both name what they got. Raw reads and writes never run metamethods. `error` prefixes a
 string or number message with the position of the function at its level (1,
 the caller, by default), as `luaL_where` does, and raises any other value as
 given. `getfenv` and `setfenv` take a function or a stack level counted by
@@ -118,7 +124,13 @@ already using the C Wasm executor use the same operation as native hosts.
 `table` is Lua 5.1's table library with raw reads and writes: concat,
 insert, remove, sort, maxn and the compatibility entries foreach,
 foreachi, getn and setn, plus Ziran's `array` and `torecord`, which hand Lua
-values to typed ZX parameters. `sort` is Lua 5.1's own quicksort, so equal
+values to typed ZX parameters. A record gets the table's string keys in a
+fixed order, the shorter ones first and keys of one length in alphabetical
+order, so `margin` comes before `marginTop`; a table keeps no order of its
+own. In a React DOM style, where the last property wins, `top` therefore
+comes before `inset` and loses to it. Lists of other languages work here too, and
+`insert`, `remove` and `sort` change the list itself, which its owner then sees.
+The length of a number view is fixed, so it only sorts. `sort` is Lua 5.1's own quicksort, so equal
 elements end in the same order and an inconsistent order function raises
 "invalid order function for sorting" exactly where Lua does; numbers sorted
 without an order function take the same algorithm over a plain array.
@@ -150,8 +162,8 @@ are `0x8000000000000073`. Errors go through `error` at level 2, positioned
 at a Lua caller, while a searcher that `require` called raises at level 0
 with no position, as in LuaJIT. Paths come from `LUA_PATH` and `LUA_CPATH`,
 where `;;` stands for LuaJIT's defaults under `/usr/local`, and files are
-tested with `host.fopen`. Lua files found on `path` load through the base
-library's `loadfile`, so they need runtime chunk compilation. No loader
+tested with `host.fopen`. Lua files found on `path` would load through the
+base library's `loadfile`, which is not available in 0.12.0. No loader
 implements the Lua 5.1 C module ABI: a C library found on `cpath` is a load
 error and `loadlib` returns nil, a message and `"absent"`. A guest keeps the
 preload searcher, empty paths and `seeall`. `module` registers its table

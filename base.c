@@ -89,7 +89,7 @@ static zx_value base_unsigned(zx_value text, int base) {
 /* Lua 5.1 tonumber: base 10 needs an argument and converts numbers and
  * numeric strings; other bases need a string (a number converts to its
  * text first) and then a base from 2 to 36. Anything else is nil. */
-static zx_value base_tonumber(zx_value context, zx_value arguments) {
+static zx_value tonumber_checked(zx_value context, zx_value arguments) {
   (void)context;
   /* The common call, one number or numeric string, reads its argument
    * directly. Anything else, including a result pack, takes the full path. */
@@ -107,7 +107,7 @@ static zx_value base_tonumber(zx_value context, zx_value arguments) {
   long long base = base_optional_int(arguments, list, 1, 10, "tonumber");
   zx_value value = library_argument(arguments, list, 0);
   if (base == 10) {
-    if (!list.total) {
+    if (!list_total(list)) {
       return library_argument_error(0, "tonumber", "value expected");
     }
     double number;
@@ -133,6 +133,22 @@ static zx_value base_tonumber(zx_value context, zx_value arguments) {
   return base_unsigned(text, (int)base);
 }
 
+LIBRARY_DIRECT(base_tonumber, "tonumber", tonumber_checked)
+
+static zx_value base_tonumber(zx_value value, zx_value base) {
+  double number;
+  if ((int)zxv_value_type(base) == T_VOID) {
+    int type = (int)zxv_value_type(value);
+    if (type == T_NUMBER) {
+      return value;
+    }
+    if (type == T_STRING && lua_string_number(value, &number)) {
+      return zxv_number(number);
+    }
+  }
+  return base_tonumber_other(zxv_arguments());
+}
+
 /* The other base functions ------------------------------------------------*/
 
 static zx_value base_environment, base_tostring_function, base_next_function;
@@ -149,7 +165,7 @@ static int base_nil(zx_value value) {
 /* luaL_checkany: any value, nil included, but not an absent argument. */
 static zx_value base_any(zx_value arguments, List list, unsigned index,
                          const char *function) {
-  if (index >= list.total) {
+  if (index >= list_total(list)) {
     return library_argument_error(index, function, "value expected");
   }
   return library_argument(arguments, list, index);
@@ -164,6 +180,15 @@ static zx_value base_table(zx_value arguments, List list, unsigned index,
   return value;
 }
 
+/* A Lua table or a foreign collection. */
+static zx_value base_collection(zx_value arguments, List list, const char *function) {
+  zx_value value = library_argument(arguments, list, 0);
+  if (!is_kind(value, T_TABLE) && !library_foreign(value)) {
+    return library_type_error(arguments, list, 0, function, "table");
+  }
+  return value;
+}
+
 /* luaL_checkint: a number truncated as the C cast to int does. */
 static long long base_int(zx_value arguments, List list, unsigned index,
                           const char *function) {
@@ -174,19 +199,23 @@ static long long base_int(zx_value arguments, List list, unsigned index,
   return (long long)number;
 }
 
-static zx_value base_none(void) {
-  return zxv_pack(zxv_array_from(NULL, 0));
-}
-
 static zx_value base_values(zx_value a, zx_value b) {
-  zx_value items[2] = {a, b};
-  return zxv_pack(zxv_array_from(items, 2));
+  return zxv_pack(zxv_list(a, b));
 }
 
-static zx_value base_tostring(zx_value context, zx_value arguments) {
+static zx_value tostring_checked(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
   return library_tostring(base_any(arguments, list, 0, "tostring"));
+}
+
+LIBRARY_DIRECT(base_tostring, "tostring", tostring_checked)
+
+static zx_value base_tostring(zx_value value) {
+  int type = (int)zxv_value_type(value);
+  return type == T_STRING ? zxv_as_bytes(value)
+         : type == T_VOID ? base_tostring_other(zxv_arguments())
+                          : library_tostring(value);
 }
 
 /* print calls the global tostring for each argument, as Lua 5.1 does, and
@@ -200,7 +229,7 @@ static zx_value base_print(zx_value context, zx_value arguments) {
           : undefined();
   int own = zxv_same(tostring, base_tostring_function);
   zx_value line = library_text("");
-  for (unsigned i = 0; i < list.total; i++) {
+  for (unsigned i = 0; i < list_total(list); i++) {
     zx_value value = library_argument(arguments, list, i);
     zx_value text;
     if (own) {
@@ -222,10 +251,10 @@ static zx_value base_print(zx_value context, zx_value arguments) {
     line = zxv_concat(line, zxv_as_bytes(text));
   }
   zxv_print(zxv_as_literal_bytes(line));
-  return base_none();
+  return library_none();
 }
 
-static zx_value base_type(zx_value context, zx_value arguments) {
+static zx_value type_checked(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
   zx_value value = base_any(arguments, list, 0, "type");
@@ -241,18 +270,47 @@ static zx_value base_type(zx_value context, zx_value arguments) {
   return library_text(strcmp(name, "value") ? name : "userdata");
 }
 
-static zx_value base_rawget(zx_value context, zx_value arguments) {
+LIBRARY_DIRECT(base_type, "type", type_checked)
+
+static zx_value base_type(zx_value value) {
+  switch (lua_value_type(value)) {
+  case T_BOOLEAN:
+    return library_text("boolean");
+  case T_NUMBER:
+    return library_text("number");
+  case T_STRING:
+    return library_text("string");
+  case T_TABLE:
+    return library_text("table");
+  case T_FUNCTION:
+    return library_text("function");
+  }
+  return base_type_other(zxv_arguments());
+}
+
+static zx_value rawget_checked(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value table = base_table(arguments, list, 0, "rawget");
+  zx_value table = base_collection(arguments, list, "rawget");
   zx_value key = base_any(arguments, list, 1, "rawget");
-  return zxv_table_get(table, key_of(key));
+  return is_kind(table, T_TABLE) ? zxv_table_get(table, key_of(key))
+                                 : library_foreign_get(table, key);
+}
+
+LIBRARY_DIRECT(base_rawget, "rawget", rawget_checked)
+
+static zx_value base_rawget(zx_value table, zx_value key) {
+  int type = (int)zxv_value_type(key);
+  if (!lua_is_table(table) || type == T_VOID || type == T_NULL) {
+    return base_rawget_other(zxv_arguments());
+  }
+  return zxv_table_get(table, type == T_STRING ? zxv_as_bytes(key) : key);
 }
 
 static zx_value base_rawset(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value table = base_table(arguments, list, 0, "rawset");
+  zx_value table = base_collection(arguments, list, "rawset");
   zx_value key = base_any(arguments, list, 1, "rawset");
   zx_value value = base_any(arguments, list, 2, "rawset");
   if (base_nil(key)) {
@@ -261,7 +319,11 @@ static zx_value base_rawset(zx_value context, zx_value arguments) {
   if (is_kind(key, T_NUMBER) && zxv_as_number(key) != zxv_as_number(key)) {
     return fail("table index is NaN", "", "", "");
   }
-  zxv_table_set(table, key_of(key), value);
+  if (is_kind(table, T_TABLE)) {
+    zxv_table_set(table, key_of(key), value);
+  } else {
+    library_foreign_set(table, key, value);
+  }
   return table;
 }
 
@@ -281,7 +343,7 @@ static zx_value base_rawequal(zx_value context, zx_value arguments) {
   return zxv_boolean(zxv_same(a, b));
 }
 
-static zx_value base_getmetatable(zx_value context, zx_value arguments) {
+static zx_value getmetatable_checked(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
   zx_value metatable = zxv_value_meta(base_any(arguments, list, 0, "getmetatable"));
@@ -292,7 +354,21 @@ static zx_value base_getmetatable(zx_value context, zx_value arguments) {
   return base_nil(guard) ? metatable : guard;
 }
 
-static zx_value base_setmetatable(zx_value context, zx_value arguments) {
+LIBRARY_DIRECT(base_getmetatable, "getmetatable", getmetatable_checked)
+
+static zx_value base_getmetatable(zx_value value) {
+  if (!lua_is_table(value)) {
+    return base_getmetatable_other(zxv_arguments());
+  }
+  zx_value metatable = lua_slot(value, 4);
+  if (!lua_is_table(metatable)) {
+    return undefined();
+  }
+  zx_value guard = zxv_table_get(metatable, zxv_as_bytes(zxv_string("__metatable")));
+  return base_nil(guard) ? metatable : guard;
+}
+
+static zx_value setmetatable_checked(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
   zx_value metatable = library_argument(arguments, list, 1);
@@ -309,11 +385,87 @@ static zx_value base_setmetatable(zx_value context, zx_value arguments) {
   return table;
 }
 
-static zx_value base_next(zx_value context, zx_value arguments) {
+LIBRARY_DIRECT(base_setmetatable, "setmetatable", setmetatable_checked)
+
+static zx_value base_setmetatable(zx_value table, zx_value metatable) {
+  if (!lua_is_table(table) || !lua_is_table(metatable) ||
+      !is_nothing(lua_slot(table, 4))) {
+    return base_setmetatable_other(zxv_arguments());
+  }
+  zxv_table_set_meta(table, metatable);
+  return table;
+}
+
+/* The entry at INDEX of a foreign list, from 0, or nothing past its end. */
+static zx_value foreign_item(zx_value object, double index) {
+  if (index >= zxv_length(object)) {
+    return undefined();
+  }
+  zx_value key = zxv_number(index + 1.0);
+  return base_values(key, library_foreign_get(object, key));
+}
+
+/* The entry after KEY of a foreign record. KEYS holds its field names, and the
+ * place where the last step ended, which is where a loop goes on. */
+static zx_value foreign_field(zx_value object, zx_value keys, zx_value key) {
+  zx_value names = zxv_get(keys, zxv_number(0.0));
+  unsigned count = (unsigned)zxv_length(names), at = 0;
+  if (!base_nil(key)) {
+    if (!is_kind(key, T_STRING)) {
+      return fail("invalid key to 'next'", "", "", "");
+    }
+    zx_value name = zxv_as_text(key);
+    at = (unsigned)zxv_as_number(zxv_get(keys, zxv_number(1.0)));
+    if (!at || at > count || !zxv_same(lua_slot(names, at - 1), name)) {
+      at = 0;
+      while (at < count && !zxv_same(lua_slot(names, at), name)) {
+        at++;
+      }
+      at++;
+    }
+  }
+  if (at >= count) {
+    return undefined();
+  }
+  zxv_set(keys, zxv_number(1.0), zxv_number((double)at + 1.0));
+  zx_value next = lua_slot(names, at);
+  return base_values(zxv_as_bytes(next), library_foreign_get(object, next));
+}
+
+static zx_value foreign_keys(zx_value object) {
+  zx_value items[2] = {zxv_keys(object), zxv_number(0.0)};
+  return zxv_array_from(items, 2);
+}
+
+static zx_value foreign_next(zx_value object, zx_value key) {
+  if (library_foreign(object) == FOREIGN_RECORD) {
+    return foreign_field(object, foreign_keys(object), key);
+  }
+  if (base_nil(key)) {
+    return foreign_item(object, 0.0);
+  }
+  double index = is_kind(key, T_NUMBER) ? zxv_as_number(key) : 0.0;
+  if (!(index >= 1.0 && floor(index) == index)) {
+    return fail("invalid key to 'next'", "", "", "");
+  }
+  return foreign_item(object, index);
+}
+
+/* The step of pairs over a foreign record: its field names are read once. */
+static zx_value foreign_step(zx_value keys, zx_value arguments) {
+  List list = list_of(arguments);
+  return foreign_field(library_argument(arguments, list, 0), keys,
+                       library_argument(arguments, list, 1));
+}
+
+static zx_value next_checked(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value table = base_table(arguments, list, 0, "next");
+  zx_value table = library_argument(arguments, list, 0);
   zx_value key = library_argument(arguments, list, 1);
+  if (!is_kind(table, T_TABLE)) {
+    return foreign_next(base_collection(arguments, list, "next"), key);
+  }
   zx_value entry = zxv_table_entry(table, base_nil(key) ? undefined() : key_of(key));
   if (is_nothing(entry)) {
     return undefined();
@@ -321,40 +473,93 @@ static zx_value base_next(zx_value context, zx_value arguments) {
   return base_values(zxv_get(entry, zxv_number(0.0)), zxv_get(entry, zxv_number(1.0)));
 }
 
-static zx_value base_pairs(zx_value context, zx_value arguments) {
+LIBRARY_DIRECT(base_next, "next", next_checked)
+
+static zx_value base_next(zx_value table, zx_value key) {
+  if (!lua_is_table(table)) {
+    return base_next_other(zxv_arguments());
+  }
+  zx_value entry = zxv_table_entry(
+      table, (int)zxv_value_type(key) == T_STRING ? zxv_as_bytes(key) : key);
+  return is_nothing(entry) ? entry : zxv_pack(entry);
+}
+
+static zx_value pairs_checked(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value table = base_table(arguments, list, 0, "pairs");
+  zx_value table = base_collection(arguments, list, "pairs");
   zx_value items[3] = {base_next_function, table, undefined()};
+  if ((int)zxv_value_type(table) == T_OBJECT) {
+    items[0] = library_iterator(zxv_bind(foreign_step, foreign_keys(table)));
+  }
   return zxv_pack(zxv_array_from(items, 3));
 }
 
-static zx_value ipairs_step(zx_value context, zx_value arguments) {
+LIBRARY_DIRECT(base_pairs, "pairs", pairs_checked)
+
+static zx_value base_pairs(zx_value table) {
+  return lua_is_table(table)
+             ? zxv_pack(zxv_list(base_next_function, table, undefined()))
+             : base_pairs_other(zxv_arguments());
+}
+
+static zx_value step_checked(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value table = base_table(arguments, list, 0, "ipairs");
-  double index = (double)base_int(arguments, list, 1, "ipairs") + 1;
-  zx_value value = zxv_table_get(table, zxv_number(index));
-  if (base_nil(value)) {
-    return base_none();
+  zx_value table = library_argument(arguments, list, 0);
+  int foreign = !is_kind(table, T_TABLE);
+  if (foreign) {
+    table = base_collection(arguments, list, "ipairs");
   }
-  return base_values(zxv_number(index), value);
+  zx_value index = zxv_number((double)base_int(arguments, list, 1, "ipairs") + 1);
+  zx_value value =
+      foreign ? library_foreign_get(table, index) : zxv_table_get(table, index);
+  if (base_nil(value)) {
+    return library_none();
+  }
+  return base_values(index, value);
+}
+
+LIBRARY_DIRECT(ipairs_step, "", step_checked)
+
+static zx_value ipairs_step(zx_value table, zx_value index) {
+  if (!lua_is_table(table) || (int)zxv_value_type(index) != T_NUMBER) {
+    return ipairs_step_other(zxv_arguments());
+  }
+  double number = zxv_as_number(index);
+  if (!(number >= 0.0 && number < 2147483647.0 && floor(number) == number)) {
+    return ipairs_step_other(zxv_arguments());
+  }
+  zx_value at = zxv_number(number + 1.0);
+  zx_value value = zxv_table_get(table, at);
+  return base_nil(value) ? library_none() : zxv_pack(zxv_list(at, value));
 }
 
 /* Made on first use: a guest static starts as the number 0, not nothing. */
 static zx_value base_ipairs_step;
 static int base_ipairs_ready;
 
-static zx_value base_ipairs(zx_value context, zx_value arguments) {
+static zx_value ipairs_checked(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value table = base_table(arguments, list, 0, "ipairs");
+  zx_value table = base_collection(arguments, list, "ipairs");
   if (!base_ipairs_ready) {
-    base_ipairs_step = zxv_bind(ipairs_step, undefined());
+    base_ipairs_step = zxv_callback(ipairs_step);
+    zxv_table_set(library_shared_names(), base_ipairs_step, zxv_string(""));
+    zxv_call2(zx_import("./lua.c", "loop_function"), zxv_number(1.0), base_ipairs_step);
     base_ipairs_ready = 1;
   }
   zx_value items[3] = {base_ipairs_step, table, zxv_number(0.0)};
   return zxv_pack(zxv_array_from(items, 3));
+}
+
+LIBRARY_DIRECT(base_ipairs, "ipairs", ipairs_checked)
+
+static zx_value base_ipairs(zx_value table) {
+  if (!lua_is_table(table) || !base_ipairs_ready) {
+    return base_ipairs_other(zxv_arguments());
+  }
+  return zxv_pack(zxv_list(base_ipairs_step, table, zxv_number(0.0)));
 }
 
 /* select(n, ...): '#' as the first character counts the values; a negative
@@ -420,7 +625,7 @@ static zx_value base_gcinfo(zx_value context, zx_value arguments) {
 static zx_value base_select(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  long long n = (long long)list.total;
+  long long n = (long long)list_total(list);
   zx_value which = library_argument(arguments, list, 0);
   if (is_kind(which, T_STRING) && zxv_length(which) >= 1.0 &&
       zxv_char_code(zxv_as_bytes(which), 0.0) == '#') {
@@ -449,21 +654,25 @@ static zx_value base_select(zx_value context, zx_value arguments) {
 }
 
 /* unpack(t [, i [, j]]): raw reads, at most what Lua 5.1's C stack allows. */
-static zx_value base_unpack(zx_value context, zx_value arguments) {
+static zx_value unpack_checked(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value table = base_table(arguments, list, 0, "unpack");
+  zx_value table = base_collection(arguments, list, "unpack");
+  int kind = is_kind(table, T_TABLE) ? FOREIGN_NONE : library_foreign(table);
+  if (kind == FOREIGN_RECORD) {
+    return library_type_error(arguments, list, 0, "unpack", "table");
+  }
   long long first = base_nil(library_argument(arguments, list, 1))
                         ? 1
                         : base_int(arguments, list, 1, "unpack");
   long long last = base_nil(library_argument(arguments, list, 2))
-                       ? (long long)zxv_table_length(table)
+                       ? (long long)(kind ? zxv_length(table) : zxv_table_length(table))
                        : base_int(arguments, list, 2, "unpack");
   if (first > last) {
-    return base_none();
+    return library_none();
   }
   long long count = last - first + 1;
-  if (count <= 0 || count + (long long)list.total > 8000) {
+  if (count <= 0 || count + (long long)list_total(list) > 8000) {
     return library_error("too many results to unpack");
   }
   zx_value *items = malloc((size_t)count * sizeof *items);
@@ -471,11 +680,32 @@ static zx_value base_unpack(zx_value context, zx_value arguments) {
     return fail("not enough memory", "", "", "");
   }
   for (long long k = 0; k < count; k++) {
-    items[k] = zxv_table_get(table, zxv_number((double)(first + k)));
+    zx_value key = zxv_number((double)(first + k));
+    items[k] = kind ? library_foreign_get(table, key) : zxv_table_get(table, key);
   }
   zx_value result = zxv_pack(zxv_array_from(items, (unsigned)count));
   free(items);
   return result;
+}
+
+LIBRARY_DIRECT(base_unpack, "unpack", unpack_checked)
+
+static zx_value base_unpack(zx_value table, zx_value first, zx_value last) {
+  if (lua_is_table(table) && (int)zxv_value_type(first) == T_VOID &&
+      (int)zxv_value_type(last) == T_VOID) {
+    zx_value dense = lua_slot(table, 1);
+    double count = zxv_length(dense);
+    /* Without a hole at its end, the dense part is the whole sequence, unless
+     * the next index follows elsewhere. */
+    if (count > 0.0 && count < 8000.0 && zxv_table_length(table) == count) {
+      zx_value result = zxv_array();
+      for (unsigned i = 0; i < (unsigned)count; i++) {
+        zxv_append(result, lua_slot(dense, i));
+      }
+      return zxv_pack(result);
+    }
+  }
+  return base_unpack_other(zxv_arguments());
 }
 
 static int base_truth(zx_value value) {
@@ -490,7 +720,7 @@ static zx_value base_assert(zx_value context, zx_value arguments) {
   zx_value value = base_any(arguments, list, 0, "assert");
   if (!base_truth(value)) {
     zx_value message = library_argument(arguments, list, 1);
-    if (list.total < 2) {
+    if (list_total(list) < 2) {
       return library_error("assertion failed!");
     }
     if (is_kind(message, T_STRING) || is_kind(message, T_NUMBER)) {
@@ -500,14 +730,14 @@ static zx_value base_assert(zx_value context, zx_value arguments) {
     return undefined();
   }
   /* Every argument comes back as the results, a trailing pack expanded. */
-  zx_value *items = malloc(list.total * sizeof *items);
+  zx_value *items = malloc(list_total(list) * sizeof *items);
   if (!items) {
     return fail("not enough memory", "", "", "");
   }
-  for (unsigned i = 0; i < list.total; i++) {
+  for (unsigned i = 0; i < list_total(list); i++) {
     items[i] = library_argument(arguments, list, i);
   }
-  zx_value result = zxv_pack(zxv_array_from(items, list.total));
+  zx_value result = zxv_pack(zxv_array_from(items, list_total(list)));
   free(items);
   return result;
 }
@@ -581,7 +811,7 @@ static zx_value base_setfenv(zx_value context, zx_value arguments) {
   zx_value function = base_fenv_function(arguments, list, 0, "setfenv", &level);
   if (level == 0.0) {
     base_globals = environment;
-    return base_none();
+    return library_none();
   }
   if (!lua_set_environment(function, environment)) {
     return library_error("'setfenv' cannot change environment of given object");
@@ -603,10 +833,14 @@ static zx_value base_protected_results(zx_value outcome) {
   if (!zxv_truth(ok)) {
     return base_values(zxv_boolean(0), library_caught(result));
   }
-  if (!(is_kind(result, T_ARRAY) && zxv_is_pack(result))) {
+  if (!zxv_is_pack(result)) {
     return base_values(zxv_boolean(1), result);
   }
   unsigned count = (unsigned)zxv_length(result);
+  if (count <= 1) {
+    return count ? base_values(zxv_boolean(1), lua_slot(result, 0))
+                 : zxv_pack(zxv_list(zxv_boolean(1)));
+  }
   zx_value *values = malloc((count + 1) * sizeof *values);
   if (!values) {
     return fail("not enough memory", "", "", "");
@@ -625,17 +859,27 @@ static zx_value base_pcall(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
   zx_value function = base_any(arguments, list, 0, "pcall");
-  zx_value *items = malloc((list.total + 1) * sizeof *items);
-  if (!items) {
-    return fail("not enough memory", "", "", "");
+  unsigned total = list_total(list);
+  zx_value state;
+  if (total <= 3) {
+    zx_value a = library_argument(arguments, list, 1);
+    zx_value b = library_argument(arguments, list, 2);
+    state = total == 1   ? zxv_list(function, library_text(""))
+            : total == 2 ? zxv_list(function, library_text(""), a)
+                         : zxv_list(function, library_text(""), a, b);
+  } else {
+    zx_value *items = malloc((total + 1) * sizeof *items);
+    if (!items) {
+      return fail("not enough memory", "", "", "");
+    }
+    items[0] = function;
+    items[1] = library_text("");
+    for (unsigned i = 1; i < total; i++) {
+      items[i + 1] = library_argument(arguments, list, i);
+    }
+    state = zxv_array_from(items, total + 1);
+    free(items);
   }
-  items[0] = function;
-  items[1] = library_text("");
-  for (unsigned i = 1; i < list.total; i++) {
-    items[i + 1] = library_argument(arguments, list, i);
-  }
-  zx_value state = zxv_array_from(items, list.total + 1);
-  free(items);
   zx_value outcome = zxv_protect(zxv_bind(pcall_body, state));
   return base_protected_results(outcome);
 }
@@ -663,16 +907,16 @@ static zx_value base_xpcall(zx_value context, zx_value arguments) {
   if (!is_kind(handler, T_FUNCTION)) {
     return library_type_error(arguments, list, 1, "xpcall", "function");
   }
-  zx_value *items = malloc(list.total * sizeof *items);
+  zx_value *items = malloc(list_total(list) * sizeof *items);
   if (!items) {
     return fail("not enough memory", "", "", "");
   }
   items[0] = function;
   items[1] = library_text("");
-  for (unsigned i = 2; i < list.total; i++) {
+  for (unsigned i = 2; i < list_total(list); i++) {
     items[i] = library_argument(arguments, list, i);
   }
-  zx_value state = zxv_array_from(items, list.total);
+  zx_value state = zxv_array_from(items, list_total(list));
   free(items);
   return base_protected_results(
       zxv_handle_call(zxv_bind(pcall_body, state), zxv_bind(xpcall_handler, handler)));
@@ -709,6 +953,7 @@ static zx_value base_install(zx_value context, zx_value arguments) {
     base_tostring_function = function;
   } else if (!strcmp(text, "next")) {
     base_next_function = function;
+    zxv_call2(zx_import("./lua.c", "loop_function"), zxv_number(0.0), function);
   }
   base_environment = environment;
   zxv_table_set(environment, key, function);
@@ -737,21 +982,21 @@ static void zx_module_init(void) {
   zxv_export("error", zxv_bind(base_error, undefined()));
   zxv_export("gcinfo", zxv_bind(base_gcinfo, undefined()));
   zxv_export("getfenv", zxv_bind(base_getfenv, undefined()));
-  zxv_export("getmetatable", zxv_bind(base_getmetatable, undefined()));
-  zxv_export("ipairs", zxv_bind(base_ipairs, undefined()));
-  zxv_export("next", zxv_bind(base_next, undefined()));
-  zxv_export("pairs", zxv_bind(base_pairs, undefined()));
+  zxv_export("getmetatable", zxv_callback(base_getmetatable));
+  zxv_export("ipairs", zxv_callback(base_ipairs));
+  zxv_export("next", zxv_callback(base_next));
+  zxv_export("pairs", zxv_callback(base_pairs));
   zxv_export("pcall", zxv_bind(base_pcall, undefined()));
   zxv_export("print", zxv_bind(base_print, undefined()));
   zxv_export("rawequal", zxv_bind(base_rawequal, undefined()));
-  zxv_export("rawget", zxv_bind(base_rawget, undefined()));
+  zxv_export("rawget", zxv_callback(base_rawget));
   zxv_export("rawset", zxv_bind(base_rawset, undefined()));
   zxv_export("select", zxv_bind(base_select, undefined()));
   zxv_export("setfenv", zxv_bind(base_setfenv, undefined()));
-  zxv_export("setmetatable", zxv_bind(base_setmetatable, undefined()));
-  zxv_export("tonumber", zxv_bind(base_tonumber, undefined()));
-  zxv_export("tostring", zxv_bind(base_tostring, undefined()));
-  zxv_export("type", zxv_bind(base_type, undefined()));
-  zxv_export("unpack", zxv_bind(base_unpack, undefined()));
+  zxv_export("setmetatable", zxv_callback(base_setmetatable));
+  zxv_export("tonumber", zxv_callback(base_tonumber));
+  zxv_export("tostring", zxv_callback(base_tostring));
+  zxv_export("type", zxv_callback(base_type));
+  zxv_export("unpack", zxv_callback(base_unpack));
   zxv_export("xpcall", zxv_bind(base_xpcall, undefined()));
 }

@@ -15,13 +15,13 @@ static int coroutine_bound;
 
 /* A pack of the arguments from FIRST on. */
 static zx_value coroutine_rest(zx_value arguments, List list, unsigned first) {
-  unsigned count = list.total > first ? list.total - first : 0;
+  unsigned count = list_total(list) > first ? list_total(list) - first : 0;
   zx_value *items = malloc((count ? count : 1) * sizeof *items);
   if (!items) {
     return fail("not enough memory", "", "", "");
   }
   for (unsigned i = 0; i < count; i++) {
-    items[i] = list_item(arguments, list.fixed, first + i);
+    items[i] = list_item(arguments, list, first + i);
   }
   zx_value pack = zxv_pack(zxv_array_from(items, count));
   free(items);
@@ -32,15 +32,15 @@ static zx_value coroutine_rest(zx_value arguments, List list, unsigned first) {
 static zx_value coroutine_success(zx_value values) {
   zx_value holder = zxv_array_from(&values, 1);
   List list = list_of(holder);
-  zx_value *items = malloc((list.total + 1) * sizeof *items);
+  zx_value *items = malloc((list_total(list) + 1) * sizeof *items);
   if (!items) {
     return fail("not enough memory", "", "", "");
   }
   items[0] = zxv_boolean(1);
-  for (unsigned i = 0; i < list.total; i++) {
-    items[i + 1] = list_item(holder, list.fixed, i);
+  for (unsigned i = 0; i < list_total(list); i++) {
+    items[i + 1] = list_item(holder, list, i);
   }
-  zx_value result = library_values(items, list.total + 1);
+  zx_value result = library_values(items, list_total(list) + 1);
   free(items);
   return result;
 }
@@ -66,16 +66,16 @@ static zx_value coroutine_check(zx_value arguments, List list, const char *funct
  * values of the first resume. */
 static zx_value coroutine_body(zx_value function, zx_value arguments) {
   List list = list_of(arguments);
-  zx_value *items = malloc((list.total + 2) * sizeof *items);
+  zx_value *items = malloc((list_total(list) + 2) * sizeof *items);
   if (!items) {
     return fail("not enough memory", "", "", "");
   }
   items[0] = function;
   items[1] = undefined();
-  for (unsigned i = 0; i < list.total; i++) {
-    items[i + 2] = list_item(arguments, list.fixed, i);
+  for (unsigned i = 0; i < list_total(list); i++) {
+    items[i + 2] = list_item(arguments, list, i);
   }
-  zx_value call = zxv_array_from(items, list.total + 2);
+  zx_value call = zxv_array_from(items, list_total(list) + 2);
   free(items);
   return zxv_call(coroutine_call_keep, call);
 }
@@ -155,20 +155,21 @@ static zx_value coroutine_wrapped(zx_value co, zx_value arguments) {
   zx_value outcome = coroutine_run(co, coroutine_rest(arguments, list, 0));
   zx_value holder = zxv_array_from(&outcome, 1);
   List results = list_of(holder);
-  zx_value ok = list_item(holder, results.fixed, 0);
+  zx_value ok = list_item(holder, results, 0);
   if (zxv_truth(ok)) {
-    zx_value *items = malloc((results.total ? results.total : 1) * sizeof *items);
+    zx_value *items =
+        malloc((list_total(results) ? list_total(results) : 1) * sizeof *items);
     if (!items) {
       return fail("not enough memory", "", "", "");
     }
-    for (unsigned i = 1; i < results.total; i++) {
-      items[i - 1] = list_item(holder, results.fixed, i);
+    for (unsigned i = 1; i < list_total(results); i++) {
+      items[i - 1] = list_item(holder, results, i);
     }
-    zx_value values = library_values(items, results.total - 1);
+    zx_value values = library_values(items, list_total(results) - 1);
     free(items);
     return values;
   }
-  zx_value error = list_item(holder, results.fixed, 1);
+  zx_value error = list_item(holder, results, 1);
   if (is_kind(error, T_STRING) || is_kind(error, T_NUMBER)) {
     zx_value text = is_kind(error, T_STRING) ? zxv_as_bytes(error) : error;
     if (is_kind(error, T_NUMBER)) {

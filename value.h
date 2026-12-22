@@ -39,7 +39,7 @@ enum {
 #define is_nothing(value) (zxv_value_type(value) == T_VOID)
 #define is_kind(value, type)                                                           \
   (((type) == T_TABLE || (type) == T_ARRAY) ? type_of(value) == (type)                 \
-                                            : (int)zxv_value_type(value) == (type))
+                                            : zxv_value_type(value) == (double)(type))
 
 /* Throws a message assembled from up to four parts, skipping empty ones. */
 static zx_value fail(const char *head, const char *body, const char *mid,
@@ -452,7 +452,7 @@ static unsigned format_number(double number, char *out) {
 #define key_of(key) (is_kind(key, T_STRING) ? zxv_as_bytes(key) : (key))
 
 static zx_value first(zx_value result) {
-  if (is_kind(result, T_ARRAY) && zxv_is_pack(result)) {
+  if (zxv_is_pack(result)) {
     return zxv_length(result) ? zxv_get(result, zxv_number(0.0)) : undefined();
   }
   return result;
@@ -461,39 +461,39 @@ static zx_value first(zx_value result) {
 /* Argument lists ----------------------------------------------------------*/
 
 /* Borrow the original argument array and its optional final result pack.
- * Both stay rooted in the caller until the last item has been consumed. */
-typedef struct {
-  unsigned fixed;
-  unsigned total;
-} List;
+ * Both stay rooted in the caller until the last item has been consumed. One
+ * number says how many arguments there are; it is negative, and one less, when
+ * the last item of the array is a pack. */
+typedef double List;
+
+#define list_total(list) ((unsigned)((list) < 0.0 ? -(list) - 1.0 : (list)))
 
 static List list_of(zx_value arguments) {
-  List list = {0, 0};
   double count = zxv_length(arguments);
-  if (!(count >= 0.0) || count > 1000000.0) {
-    return list;
+  if (!(count > 0.0 && count <= 1000000.0)) {
+    return 0.0;
   }
-  list.fixed = list.total = (unsigned)count;
-  if (list.fixed) {
-    zx_value last = zxv_get(arguments, zxv_number(count - 1.0));
-    if (is_kind(last, T_ARRAY) && zxv_is_pack(last)) {
-      double length = zxv_length(last);
-      if (length >= 0.0 && length <= 1000000.0) {
-        list.fixed--;
-        list.total = list.fixed + (unsigned)length;
-      }
+  zx_value last = zxv_get(arguments, zxv_number(count - 1.0));
+  if ((int)zxv_value_type(last) == T_ARRAY && zxv_is_pack(last)) {
+    double length = zxv_length(last);
+    if (length >= 0.0 && length <= 1000000.0) {
+      return -(count + length);
     }
   }
-  return list;
+  return count;
 }
 
-static zx_value list_item(zx_value arguments, unsigned fixed, unsigned index) {
-  if (index >= fixed) {
-    arguments = zxv_get(arguments, zxv_number((double)fixed));
-    index -= fixed;
+static zx_value list_item(zx_value arguments, List list, unsigned index) {
+  double at = (double)index;
+  if (list < 0.0) {
+    double fixed = zxv_length(arguments) - 1.0;
+    if (at >= fixed) {
+      arguments = zxv_get(arguments, zxv_number(fixed));
+      at -= fixed;
+    }
   }
-  zx_value item = zxv_get(arguments, zxv_number((double)index));
-  return is_kind(item, T_NULL) ? undefined() : item;
+  zx_value item = zxv_get(arguments, zxv_number(at));
+  return (int)zxv_value_type(item) == T_NULL ? undefined() : item;
 }
 
 #endif

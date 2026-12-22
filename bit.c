@@ -87,7 +87,7 @@ static zx_value bit_fold(zx_value arguments, int operation, const char *function
                                        : fast[0] ^ fast[1]);
   }
   List list = list_of(arguments);
-  unsigned count = list.total ? list.total : 1;
+  unsigned count = list_total(list) ? list_total(list) : 1;
   uint32_t value = bit_argument(arguments, list, 0, function);
   for (unsigned i = 1; i < count; i++) {
     uint32_t next = bit_argument(arguments, list, i, function);
@@ -172,7 +172,7 @@ static zx_value bit_tohex(zx_value context, zx_value arguments) {
   List list = list_of(arguments);
   uint64_t value = bit_argument(arguments, list, 0, "tohex");
   int32_t digits =
-      list.total > 1 ? (int32_t)bit_argument(arguments, list, 1, "tohex") : 8;
+      list_total(list) > 1 ? (int32_t)bit_argument(arguments, list, 1, "tohex") : 8;
   int upper = digits < 0;
   if (upper) {
     digits = (int32_t)(~(uint32_t)digits + 1u);

@@ -16,7 +16,7 @@ typedef struct {
 
 /* The argument at INDEX, or nothing past the end of the call. */
 static zx_value library_argument(zx_value arguments, List list, unsigned index) {
-  return index < list.total ? list_item(arguments, list.fixed, index) : undefined();
+  return index < list_total(list) ? list_item(arguments, list, index) : undefined();
 }
 
 static int library_is_nil(zx_value value) {
@@ -92,17 +92,86 @@ static zx_value library_argument_error(unsigned index, const char *function,
   return library_raise(library_text(text));
 }
 
+/* The results of a function that returns nothing, shared with the call sites. */
+static zx_value library_nothing;
+
+static zx_value library_none(void) {
+  if (!is_kind(library_nothing, T_ARRAY)) {
+    library_nothing = zx_import("./lua.c", "no_values");
+  }
+  return library_nothing;
+}
+
+/* Collections of other languages -------------------------------------------*/
+
+/* The collections of other languages that Lua reads like a table: lists, records
+ * and number views. The library functions change the collection itself. */
+enum { FOREIGN_NONE, FOREIGN_LIST, FOREIGN_RECORD, FOREIGN_VIEW };
+
+static int library_foreign(zx_value value) {
+  switch (type_of(value)) {
+  case T_ARRAY:
+    return zxv_is_pack(value) ? FOREIGN_NONE : FOREIGN_LIST;
+  case T_OBJECT:
+    return FOREIGN_RECORD;
+  case T_USERDATA:
+    return is_nothing(zxv_sequence_length(value)) ? FOREIGN_NONE : FOREIGN_VIEW;
+  default:
+    return FOREIGN_NONE;
+  }
+}
+
+/* The item at KEY of a foreign collection, as OBJECT[KEY] reads it. */
+static zx_value library_foreign_get(zx_value object, zx_value key) {
+  return zxv_call3(zx_import("./lua.c", "index"), object, key, undefined());
+}
+
+static void library_foreign_set(zx_value object, zx_value key, zx_value value) {
+  zxv_call3(zx_import("./lua.c", "set_index"), object, key, value);
+}
+
+/* The field names of a record, in its own order, or nothing for a list. */
+static zx_value library_foreign_keys(zx_value object) {
+  return library_foreign(object) == FOREIGN_RECORD ? zxv_keys(object) : undefined();
+}
+
+static zx_value library_foreign_key(zx_value keys, unsigned index) {
+  return is_nothing(keys) ? zxv_number((double)index + 1.0)
+                          : zxv_as_bytes(lua_slot(keys, index));
+}
+
+/* A Lua table with the items of a foreign list or the fields of a record. */
+static zx_value library_foreign_copy(zx_value object) {
+  zx_value table = zxv_table_new(zxv_number(0.0), zxv_number(0.0));
+  zx_value keys = library_foreign_keys(object);
+  unsigned count = (unsigned)zxv_length(is_nothing(keys) ? object : keys);
+  for (unsigned i = 0; i < count; i++) {
+    zx_value key = library_foreign_key(keys, i);
+    zxv_table_set(table, key, library_foreign_get(object, key));
+  }
+  return table;
+}
+
 /* "number expected, got string". An argument past the end of the call is
- * "no value"; an explicit nil is "nil". */
+ * "no value"; an explicit nil is "nil". A collection of another language is
+ * named as such where a Lua table is required. */
 static zx_value library_type_error(zx_value arguments, List list, unsigned index,
                                    const char *function, const char *expected) {
   char kind[64];
-  const char *got = index >= list.total
+  const char *got = index >= list_total(list)
                         ? "no value"
                         : type_name(library_argument(arguments, list, index), kind);
   char message[160];
   unsigned at = library_write(message, 0, sizeof message, expected);
   at = library_write(message, at, sizeof message, " expected, got ");
+  if (index < list_total(list) && !strcmp(expected, "table")) {
+    int type = type_of(library_argument(arguments, list, index));
+    if (type == T_ARRAY || type == T_OBJECT) {
+      got = type == T_ARRAY ? "a foreign list" : "a foreign record";
+    } else if (type == T_USERDATA) {
+      at = library_write(message, at, sizeof message, "a foreign ");
+    }
+  }
   library_write(message, at, sizeof message, got);
   return library_argument_error(index, function, message);
 }
@@ -213,18 +282,30 @@ static zx_value library_function(const char *name,
   return bound;
 }
 
-/* Adds a library function that takes its arguments as parameters, so a call
- * site can enter it like a Lua function. It handles only the common argument
- * kinds. Every other call becomes a tail request for the checked function. */
-static zx_value library_direct(zx_value table, zx_value name, zx_value function,
-                               zx_value (*checked)(zx_value context,
-                                                   zx_value arguments)) {
-  zx_value names = library_shared_names();
-  zx_value bound = zxv_bind(checked, undefined());
-  zxv_table_set(names, bound, name);
-  zxv_table_set(names, function, name);
-  zxv_table_set(table, key_of(name), function);
-  return bound;
+/* A library function that takes its arguments as parameters, so a call site can
+ * enter it like a Lua function. It handles only the common arguments. NAME_other
+ * turns every other call into a tail request for the checked version, which
+ * reads the argument list and names what is wrong. */
+#define LIBRARY_DIRECT(name, label, checked)                                           \
+  static zx_value name##_checked;                                                      \
+  static zx_value name##_other(zx_value arguments) {                                   \
+    if (!is_kind(name##_checked, T_FUNCTION)) {                                        \
+      name##_checked = library_function(label, checked);                               \
+    }                                                                                  \
+    return zxv_tail_request(name##_checked, arguments);                                \
+  }
+
+/* Adds such a function to its family. */
+static void library_add(zx_value table, const char *name, zx_value function) {
+  zxv_table_set(library_shared_names(), function, zxv_string(name));
+  zxv_table_set(table, key_of(zxv_string(name)), function);
+}
+
+/* The function that steps a library's loop. It has no name, and like every
+ * library function it takes Lua's own values. */
+static zx_value library_iterator(zx_value function) {
+  zxv_set(function, zxv_string(LUA_ITERATOR), zxv_boolean(1));
+  return function;
 }
 
 static zx_value library_table(const LuaLibraryEntry *entries, unsigned count) {

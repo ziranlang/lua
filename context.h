@@ -6,6 +6,9 @@
 #include <string.h>
 #include "value.h"
 
+/* Marks a function that steps a library's loop. */
+#define LUA_ITERATOR "[[ziran/lua:iterator]]"
+
 /* Appends text and returns the write position, truncating at the capacity. */
 static unsigned library_write(char *out, unsigned at, unsigned capacity,
                               const char *text) {

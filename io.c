@@ -132,7 +132,7 @@ static double io_read_count(double size) {
  * with '*', as LuaJIT accepts. */
 static zx_value io_read_values(zx_value file, zx_value arguments, List list,
                                unsigned first) {
-  unsigned count = list.total > first ? list.total - first : 1;
+  unsigned count = list_total(list) > first ? list_total(list) - first : 1;
   if (count > SIZE_MAX / sizeof(zx_value)) {
     return fail("not enough memory", "", "", "");
   }
@@ -142,8 +142,9 @@ static zx_value io_read_values(zx_value file, zx_value arguments, List list,
   }
   unsigned used = 0;
   for (unsigned i = 0; i < count; i++) {
-    zx_value format = list.total > first ? library_argument(arguments, list, first + i)
-                                         : library_text("*l");
+    zx_value format = list_total(list) > first
+                          ? library_argument(arguments, list, first + i)
+                          : library_text("*l");
     zx_value value;
     if (is_kind(format, T_NUMBER)) {
       double bytes = io_read_count(zxv_as_number(format));
@@ -194,7 +195,7 @@ static zx_value io_read_values(zx_value file, zx_value arguments, List list,
 
 static zx_value io_write_values(zx_value file, zx_value arguments, List list,
                                 unsigned first) {
-  for (unsigned i = first; i < list.total; i++) {
+  for (unsigned i = first; i < list_total(list); i++) {
     zx_value value = library_argument(arguments, list, i);
     zx_value bytes;
     if (is_kind(value, T_NUMBER)) {
@@ -238,7 +239,7 @@ static zx_value io_lines_of(zx_value file, int close) {
   zx_value state = zxv_array();
   zxv_set(state, zxv_number(0.0), file);
   zxv_set(state, zxv_number(1.0), zxv_boolean(close));
-  return zxv_bind(io_next_line, state);
+  return library_iterator(zxv_bind(io_next_line, state));
 }
 
 /* File methods ----------------------------------------------------------*/
@@ -486,7 +487,7 @@ static zx_value io_tmpfile_function(zx_value context, zx_value arguments) {
 static zx_value io_type_function(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  if (!list.total) {
+  if (!list_total(list)) {
     return library_argument_error(0, "type", "value expected");
   }
   zx_value value = library_argument(arguments, list, 0);

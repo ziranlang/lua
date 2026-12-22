@@ -115,12 +115,15 @@ static zx_value test_entry(zx_value value) {
   return zxv_boolean(type != T_VOID && type != T_NULL);
 }
 
+static zx_value raw_field(zx_value table, zx_value text);
+static zx_value select_entry(zx_value values, zx_value index_argument);
+
 static zx_value metamethod(zx_value value, const char *event) {
   zx_value metatable = zxv_value_meta(value);
   if (!is_kind(metatable, T_TABLE)) {
     return undefined();
   }
-  return zxv_table_get(metatable, zxv_string(event));
+  return raw_field(metatable, zxv_string(event));
 }
 
 static int sequence_of(zx_value value, double *length) {
@@ -248,6 +251,9 @@ static int callee_kind(zx_value function) {
   if (zxv_parameter_type(function, zxv_number(0)) >= 0.0) {
     return DECLARES_VALUES;
   }
+  if (zxv_same(zxv_get(function, zxv_string(LUA_ITERATOR)), zxv_boolean(1))) {
+    return KEEPS_VALUES;
+  }
   if (!level_library_function(function)) {
     return CONVERTS_VALUES;
   }
@@ -269,19 +275,90 @@ static zx_value table_array(zx_value table) {
   return array;
 }
 
+/* A place in a record's order holds the length of a key above the key's index.
+ * Shorter keys come first, then the characters decide, so a general name such as
+ * margin precedes marginTop. */
+static int place_before(const zx_value *keys, uint64_t a, uint64_t b) {
+  if ((a ^ b) >> 32) {
+    return a < b;
+  }
+  return zxv_less_equal(keys[(unsigned)a], keys[(unsigned)b]);
+}
+
+/* Sorts COUNT places and returns the half of PLACES that holds the result. The
+ * other half, ROOM places further, is the space to merge in. */
+static uint64_t *sort_places(const zx_value *keys, uint64_t *places, unsigned count,
+                             unsigned room) {
+  enum { RUN = 16 };
+
+  for (unsigned start = 0; start < count; start += RUN) {
+    unsigned end = count - start < RUN ? count : start + RUN;
+    for (unsigned i = start + 1; i < end; i++) {
+      uint64_t moving = places[i];
+      unsigned at = i;
+      for (; at > start && place_before(keys, moving, places[at - 1]); at--) {
+        places[at] = places[at - 1];
+      }
+      places[at] = moving;
+    }
+  }
+  uint64_t *from = places, *to = places + room;
+  for (unsigned width = RUN; width < count; width *= 2) {
+    for (unsigned start = 0; start < count; start += 2 * width) {
+      unsigned middle = count - start < width ? count : start + width;
+      unsigned end = count - middle < width ? count : middle + width;
+      unsigned a = start, b = middle;
+      for (unsigned i = start; i < end; i++) {
+        int left = a < middle && (b == end || place_before(keys, from[a], from[b]));
+        to[i] = from[left ? a++ : b++];
+      }
+    }
+    uint64_t *sorted = to;
+    to = from;
+    from = sorted;
+  }
+  return from;
+}
+
+/* The string keys of TABLE in a fixed order. A table keeps no order of its own,
+ * and languages that list a record's keys would see its hash order. */
 static zx_value table_record(zx_value table) {
-  zx_value record = zxv_object();
-  zx_value key = undefined();
+  zx_value record = zxv_object(), key = undefined();
+  unsigned count = 0, room = 16;
+  /* Each key with its value behind it, ROOM entries further. */
+  zx_value *entries = malloc(2 * room * sizeof *entries);
+  uint64_t *places = malloc(2 * room * sizeof *places);
   for (;;) {
     zx_value entry = zxv_table_entry(table, key);
     if (is_nothing(entry)) {
-      return record;
+      break;
     }
     key = zxv_get(entry, zxv_number(0.0));
-    if (is_kind(key, T_STRING)) {
-      zxv_set(record, zxv_as_text(key), foreign_value(zxv_get(entry, zxv_number(1.0))));
+    if (!is_kind(key, T_STRING)) {
+      continue;
     }
+    if (count == room) {
+      entries = realloc(entries, 4 * room * sizeof *entries);
+      places = realloc(places, 4 * room * sizeof *places);
+      for (unsigned i = 0; i < room; i++) {
+        entries[2 * room + i] = entries[room + i];
+      }
+      room *= 2;
+    }
+    zx_value text = zxv_as_text(key);
+    entries[count] = text;
+    entries[room + count] = zxv_get(entry, zxv_number(1.0));
+    places[count] = (uint64_t)zxv_length(text) << 32 | count;
+    count++;
   }
+  const uint64_t *sorted = sort_places(entries, places, count, room);
+  for (unsigned i = 0; i < count; i++) {
+    unsigned at = (unsigned)sorted[i];
+    zxv_set(record, entries[at], foreign_value(entries[room + at]));
+  }
+  free(entries);
+  free(places);
+  return record;
 }
 
 /* The body of a call: callable checks through __call chains, declared
@@ -337,6 +414,21 @@ static zx_value native_result(zx_value result) {
   return is_kind(result, T_FUNCTION) ? native_value(result) : result;
 }
 
+/* What FN returned. Native code can return several values, and each function
+ * among them comes back as the program's own. */
+static zx_value native_results(zx_value fn, zx_value result) {
+  if (!zxv_is_closure(fn) && zxv_is_pack(result)) {
+    unsigned count = (unsigned)zxv_length(result);
+    for (unsigned i = 0; i < count; i++) {
+      zx_value item = lua_slot(result, i);
+      if ((int)zxv_value_type(item) == T_FUNCTION) {
+        lua_store(result, i, native_value(item));
+      }
+    }
+  }
+  return native_result(result);
+}
+
 /* Calls a function of another language. */
 static zx_value call_foreign(zx_value fn, zx_value *items, unsigned count,
                              int receiver) {
@@ -367,28 +459,28 @@ static zx_value call_foreign(zx_value fn, zx_value *items, unsigned count,
       }
     }
   }
-  return native_result(call_target_values(fn, items, count, receiver));
+  return native_results(fn, call_target_values(fn, items, count, receiver));
 }
 
 static zx_value call(zx_value fn, zx_value *items, unsigned count, int receiver) {
   fn = call_target(fn, &items, &count);
   if (!count || callee_kind(fn) == KEEPS_VALUES) {
-    return native_result(call_target_values(fn, items, count, receiver));
+    return native_results(fn, call_target_values(fn, items, count, receiver));
   }
   return call_foreign(fn, items, count, receiver);
 }
 
 static zx_value call_indirect(zx_value arguments, int keep, int tail) {
   List list = list_of(arguments);
-  if (list.total < 1) {
+  if (list_total(list) < 1) {
     return operation_error("attempt to call a ", "value", "", "");
   }
-  zx_value fn = list_item(arguments, list.fixed, 0);
+  zx_value fn = list_item(arguments, list, 0);
   /* A named call of a value that cannot be called names it, as Lua does:
      "attempt to call local 'f' (a nil value)". A tail call checks before its
      request leaves the source line. */
   if (!is_kind(fn, T_FUNCTION)) {
-    zx_value name = list.total > 1 ? list_item(arguments, list.fixed, 1) : undefined();
+    zx_value name = list_total(list) > 1 ? list_item(arguments, list, 1) : undefined();
     zx_value handler = metamethod(fn, "__call");
     if (!is_nothing(handler)) {
       /* Callable through a metamethod: perform the call below. */
@@ -398,13 +490,13 @@ static zx_value call_indirect(zx_value arguments, int keep, int tail) {
       return operation_error("attempt to call ", what, "", "");
     }
   }
-  unsigned count = list.total > 2 ? list.total - 2 : 0;
+  unsigned count = list_total(list) > 2 ? list_total(list) - 2 : 0;
   zx_value *items = malloc((count ? count : 1) * sizeof *items);
   for (unsigned i = 0; i < count; i++) {
-    items[i] = list_item(arguments, list.fixed, i + 2);
+    items[i] = list_item(arguments, list, i + 2);
   }
   zx_value result;
-  SITE(fn, list.total > 1 ? list_item(arguments, list.fixed, 1) : undefined(), 0);
+  SITE(fn, list_total(list) > 1 ? list_item(arguments, list, 1) : undefined(), 0);
   if (tail && is_kind(fn, T_FUNCTION) && !level_lua_function(fn)) {
     /* Lua keeps the caller's frame when the callee is a C function. */
     result = call(fn, items, count, 0);
@@ -434,11 +526,20 @@ static zx_value call_entry(zx_value mode, zx_value arguments) {
   int keep = policy != CALL_FIRST;
   int tail = policy == CALL_TAIL;
   double length = zxv_length(arguments);
-  if (!(length >= 2.0 && length <= 6.0)) {
-    return call_indirect(arguments, keep, tail);
-  }
   zx_value fn = zxv_get(arguments, zxv_number(0));
   if (!is_kind(fn, T_FUNCTION)) {
+    return call_indirect(arguments, keep, tail);
+  }
+  if (callee_kind(fn) != KEEPS_VALUES) {
+    /* Native code calls a Lua function through the wrapper it was given. Only
+     * the function itself returns every result. */
+    zx_value origin = native_value(fn);
+    if (!zxv_same(origin, fn)) {
+      lua_store(arguments, 0, origin);
+      fn = origin;
+    }
+  }
+  if (!(length >= 2.0 && length <= 6.0)) {
     return call_indirect(arguments, keep, tail);
   }
   unsigned fixed = (unsigned)length - 2;
@@ -498,7 +599,9 @@ static zx_value call_entry(zx_value mode, zx_value arguments) {
       }
     }
   }
-  return (int)zxv_value_type(result) == T_ARRAY      ? array_result(result, policy)
+  return (int)zxv_value_type(result) == T_ARRAY
+             ? array_result(zxv_is_closure(fn) ? result : native_results(fn, result),
+                            policy)
          : (int)zxv_value_type(result) == T_FUNCTION ? native_value(result)
                                                      : result;
 }
@@ -507,18 +610,18 @@ static zx_value call_entry(zx_value mode, zx_value arguments) {
  * entry's name at index one is not an argument. */
 static zx_value tail_body(zx_value arguments) {
   List list = list_of(arguments);
-  if (list.total < 1) {
+  if (list_total(list) < 1) {
     return operation_error("attempt to call a ", "value", "", "");
   }
-  zx_value fn = list_item(arguments, list.fixed, 0);
-  unsigned count = list.total > 2 ? list.total - 2 : 0;
+  zx_value fn = list_item(arguments, list, 0);
+  unsigned count = list_total(list) > 2 ? list_total(list) - 2 : 0;
   zx_value *items = malloc((count ? count : 1) * sizeof *items);
   for (unsigned i = 0; i < count; i++) {
-    items[i] = list_item(arguments, list.fixed, i + 2);
+    items[i] = list_item(arguments, list, i + 2);
   }
   fn = call_target(fn, &items, &count);
   /* A library closure can raise an argument error before returning. */
-  SITE(fn, list.total > 1 ? list_item(arguments, list.fixed, 1) : undefined(), 0);
+  SITE(fn, list_total(list) > 1 ? list_item(arguments, list, 1) : undefined(), 0);
   if (!lua_is_function(fn)) {
     return call(fn, items, count, 0);
   }
@@ -567,15 +670,35 @@ static zx_value result_entry(zx_value code, zx_value result, zx_value name) {
 /* The array a variadic call entry receives: [head, name_text, arguments...]. */
 static zx_value fixed_list(zx_value head, zx_value name, zx_value a, zx_value b,
                            zx_value c, unsigned count) {
-  zx_value *items = malloc(5 * sizeof *items);
-  items[0] = head;
-  items[1] = name;
-  items[2] = a;
-  items[3] = b;
-  items[4] = c;
-  zx_value list = zxv_array_from(items, count + 2);
-  free(items);
-  return list;
+  return count == 0   ? zxv_list(head, name)
+         : count == 1 ? zxv_list(head, name, a)
+         : count == 2 ? zxv_list(head, name, a, b)
+                      : zxv_list(head, name, a, b, c);
+}
+
+/* An argument as a callee of KIND takes it. Numbers and booleans never change,
+ * so only the other values pay for a call. */
+static zx_value argument_for(zx_value value, int kind) {
+  if (is_kind(value, T_NULL)) {
+    return undefined();
+  }
+  return kind == CONVERTS_VALUES ? LEAVING(value) : value;
+}
+
+#define ARGUMENT_FOR(value, kind)                                                      \
+  (zxv_value_type(value) > (double)T_BOOLEAN ? argument_for(value, kind) : (value))
+
+/* What the caller of FN gets from its RESULT under POLICY. */
+static zx_value call_results(zx_value fn, zx_value result, int policy) {
+  double type = zxv_value_type(result);
+  if (type <= (double)T_BOOLEAN) {
+    return result;
+  }
+  return type == (double)T_ARRAY
+             ? array_result(zxv_is_closure(fn) ? result : native_results(fn, result),
+                            policy)
+         : type == (double)T_FUNCTION ? native_value(result)
+                                      : result;
 }
 
 /* The fixed entries take a call with at most three arguments, none of which
@@ -588,29 +711,27 @@ static zx_value call_fixed(zx_value code, zx_value fn, zx_value name, zx_value a
   unsigned value = (unsigned)zxv_as_number(code);
   int policy = (int)(value >> 2);
   unsigned count = value & 3u;
-  zx_value last = count == 1 ? a : count == 2 ? b : c;
-  if (!is_kind(fn, T_FUNCTION) ||
-      (count && is_kind(last, T_ARRAY) && zxv_is_pack(last))) {
+  if (!is_kind(fn, T_FUNCTION)) {
     return call_entry(zxv_number(policy), fixed_list(fn, name, a, b, c, count));
   }
-  if (is_kind(a, T_NULL)) {
-    a = undefined();
+  if (!count) {
+    SITE(fn, name, 0);
+    return call_results(fn, zxv_invoke(fn), policy);
   }
-  if (is_kind(b, T_NULL)) {
-    b = undefined();
+  zx_value last = count == 1 ? a : count == 2 ? b : c;
+  if (zxv_value_type(last) == (double)T_ARRAY && zxv_is_pack(last)) {
+    return call_entry(zxv_number(policy), fixed_list(fn, name, a, b, c, count));
   }
-  if (is_kind(c, T_NULL)) {
-    c = undefined();
+  int kind = zxv_is_closure(fn) ? callee_kind(fn) : CONVERTS_VALUES;
+  a = ARGUMENT_FOR(a, kind);
+  if (count > 1) {
+    b = ARGUMENT_FOR(b, kind);
+    if (count > 2) {
+      c = ARGUMENT_FOR(c, kind);
+    }
   }
   SITE(fn, name, 0);
-  int kind = !count               ? KEEPS_VALUES
-             : zxv_is_closure(fn) ? callee_kind(fn)
-                                  : CONVERTS_VALUES;
-  if (kind == CONVERTS_VALUES) {
-    a = LEAVING(a);
-    b = count > 1 ? LEAVING(b) : b;
-    c = count > 2 ? LEAVING(c) : c;
-  } else if (kind == DECLARES_VALUES) {
+  if (kind == DECLARES_VALUES) {
     zx_value *items = malloc(3 * sizeof *items);
     items[0] = a;
     items[1] = b;
@@ -618,13 +739,207 @@ static zx_value call_fixed(zx_value code, zx_value fn, zx_value name, zx_value a
     zx_value foreign = call_foreign(fn, items, count, 0);
     return policy == CALL_FIRST ? first(foreign) : foreign;
   }
-  zx_value result = count == 0   ? zxv_invoke(fn)
-                    : count == 1 ? zxv_invoke(fn, a)
+  zx_value result = count == 1   ? zxv_invoke(fn, a)
                     : count == 2 ? zxv_invoke(fn, a, b)
                                  : zxv_invoke(fn, a, b, c);
-  return (int)zxv_value_type(result) == T_ARRAY      ? array_result(result, policy)
-         : (int)zxv_value_type(result) == T_FUNCTION ? native_value(result)
-                                                     : result;
+  return call_results(fn, result, policy);
+}
+
+/* A call with four to eight arguments, none of which can expand. CODE is the
+ * result policy times sixteen plus the argument count. */
+static zx_value call_many(zx_value code, zx_value fn, zx_value name, zx_value a,
+                          zx_value b, zx_value c, zx_value d, zx_value e, zx_value f,
+                          zx_value g, zx_value h) {
+  unsigned value = (unsigned)zxv_as_number(code);
+  int policy = (int)(value >> 4);
+  unsigned count = value & 15u;
+  int kind = !is_kind(fn, T_FUNCTION) ? DECLARES_VALUES
+             : zxv_is_closure(fn)     ? callee_kind(fn)
+                                      : CONVERTS_VALUES;
+  if (kind == DECLARES_VALUES) {
+    zx_value list = zxv_list(fn, name, a, b, c, d);
+    zx_value rest = zxv_list(e, f, g, h);
+    for (unsigned i = 4; i < count; i++) {
+      lua_store(list, i + 2, lua_slot(rest, i - 4));
+    }
+    return call_entry(zxv_number(policy), list);
+  }
+  a = ARGUMENT_FOR(a, kind);
+  b = ARGUMENT_FOR(b, kind);
+  c = ARGUMENT_FOR(c, kind);
+  d = ARGUMENT_FOR(d, kind);
+  SITE(fn, name, 0);
+  zx_value result;
+  if (count == 4) {
+    result = zxv_invoke(fn, a, b, c, d);
+  } else {
+    e = ARGUMENT_FOR(e, kind);
+    if (count == 5) {
+      result = zxv_invoke(fn, a, b, c, d, e);
+    } else {
+      f = ARGUMENT_FOR(f, kind);
+      g = ARGUMENT_FOR(g, kind);
+      h = ARGUMENT_FOR(h, kind);
+      result = count == 6   ? zxv_invoke(fn, a, b, c, d, e, f)
+               : count == 7 ? zxv_invoke(fn, a, b, c, d, e, f, g)
+                            : zxv_invoke(fn, a, b, c, d, e, f, g, h);
+    }
+  }
+  return call_results(fn, result, policy);
+}
+
+/* The project files a program can load by name. The compiler adds each under a key
+ * made from its contents, so changed or generated text never finds an old file. MAKE
+ * returns a new main chunk for an environment. */
+static zx_value chunk_makers;
+
+static zx_value chunk_add(zx_value key, zx_value make) {
+  if (is_nothing(chunk_makers)) {
+    chunk_makers = zxv_object();
+  }
+  zxv_set(chunk_makers, key, make);
+  return undefined();
+}
+
+static zx_value chunk_new(zx_value key, zx_value environment) {
+  zx_value make =
+      is_nothing(chunk_makers) ? undefined() : zxv_get(chunk_makers, zxv_as_text(key));
+  return is_kind(make, T_FUNCTION) ? zxv_invoke(make, environment) : undefined();
+}
+
+/* require in a loadable file, for a file that nothing else runs: run it on the first
+ * call and keep its value under MODULE, its number in this image. */
+static zx_value chunk_values;
+
+static zx_value chunk_require(zx_value module, zx_value key, zx_value environment) {
+  if (is_nothing(chunk_values)) {
+    chunk_values = zxv_object();
+  }
+  zx_value at = zxv_as_text(module), value = zxv_get(chunk_values, at);
+  if (is_kind(value, T_NULL)) {
+    return operation_error("loop or previous error loading module", "", "", "");
+  }
+  if (is_nothing(value)) {
+    zxv_set(chunk_values, at, zxv_null());
+    value = call_fixed(zxv_number(0), chunk_new(key, environment), undefined(),
+                       undefined(), undefined(), undefined());
+    if (is_nothing(value)) {
+      value = zxv_boolean(1);
+    }
+    zxv_set(chunk_values, at, value);
+  }
+  return value;
+}
+
+/* Generic loops ------------------------------------------------------------*/
+
+/* The base library's next and the step of its ipairs. */
+static zx_value loop_next_function, loop_index_function;
+
+/* The results of the latest step. A loop reads them before its body runs, so one
+ * place is enough for all loops. A step done here has at most two results, and
+ * loop_results is the second one. */
+static zx_value loop_results;
+static int loop_known;
+
+/* Where the latest key of a traversal was, to go on from there. */
+static unsigned loop_slot;
+
+static zx_value loop_function(zx_value which, zx_value function) {
+  if (zxv_as_number(which) == 0.0) {
+    loop_next_function = function;
+  } else {
+    loop_index_function = function;
+  }
+  return undefined();
+}
+
+/* The entry after KEY as next finds it, or no value at the end. A key that is not
+ * in the table leaves loop_known 0. */
+static zx_value loop_entry(zx_value table, zx_value key) {
+  zx_value dense = lua_slot(table, 1), keys = lua_slot(table, 2);
+  unsigned length = (unsigned)zxv_length(dense), capacity = (unsigned)zxv_length(keys);
+  unsigned at = 0;
+  loop_known = 0;
+  if (!lua_absent(key)) {
+    double index = (int)zxv_value_type(key) == T_NUMBER ? zxv_as_number(key) : -1.0;
+    if (lua_index_in_range(index, (double)length)) {
+      at = (unsigned)index;
+    } else {
+      unsigned slot = loop_slot;
+      if (slot >= capacity || !zxv_same(lua_slot(keys, slot), key)) {
+        slot = lua_hash_slot(keys, key, lua_key_hash(key));
+        if (slot >= capacity || lua_absent(lua_slot(keys, slot))) {
+          return undefined();
+        }
+      }
+      at = length + slot + 1;
+    }
+  }
+  loop_known = 1;
+  for (; at < length; at++) {
+    zx_value item = lua_slot(dense, at);
+    if (!lua_absent(item)) {
+      loop_results = item;
+      return zxv_number((double)at + 1.0);
+    }
+  }
+  zx_value values = lua_slot(table, 3);
+  for (at -= length; at < capacity; at++) {
+    zx_value next_key = lua_slot(keys, at);
+    if (!lua_absent(next_key)) {
+      zx_value item = lua_slot(values, at);
+      if (!lua_absent(item)) {
+        loop_slot = at;
+        loop_results = item;
+        return next_key;
+      }
+    }
+  }
+  loop_results = undefined();
+  return undefined();
+}
+
+/* One step of "for ... in": the first result of FUNCTION(STATE, CONTROL). Plain
+ * tables under the library's own next and ipairs need no call and no result pack.
+ * Any other iterator is called like every function. */
+static zx_value loop_next(zx_value function, zx_value state, zx_value control) {
+  if (lua_is_table(state)) {
+    if (zxv_same(function, loop_index_function) &&
+        (int)zxv_value_type(control) == T_NUMBER) {
+      double index = zxv_as_number(control) + 1.0;
+      if (index >= 1.0 && index < 2147483647.0 && floor(index) == index) {
+        zx_value dense = lua_slot(state, 1), at = zxv_number(index);
+        zx_value value = lua_dense_contains(dense, index)
+                             ? lua_slot(dense, (unsigned)index - 1)
+                             : zxv_table_get(state, at);
+        int absent = lua_absent(value);
+        loop_known = 1;
+        loop_results = absent ? undefined() : value;
+        return absent ? undefined() : at;
+      }
+    } else if (zxv_same(function, loop_next_function)) {
+      zx_value key = loop_entry(state, key_of(control));
+      if (loop_known) {
+        return key;
+      }
+    }
+  }
+  zx_value results = call_fixed(zxv_number(CALL_ALL * 4.0 + 2.0), function, undefined(),
+                                state, control, undefined());
+  loop_known = 0;
+  zx_value first = select_entry(results, zxv_number(0.0));
+  int absent = lua_absent(first);
+  loop_results = absent ? undefined() : results;
+  return absent ? undefined() : first;
+}
+
+/* Another result of that step, for the loop variable at INDEX. */
+static zx_value loop_value(zx_value index) {
+  if (loop_known) {
+    return zxv_as_number(index) == 1.0 ? loop_results : undefined();
+  }
+  return select_entry(loop_results, index);
 }
 
 /* A tail call with at most three single arguments. A Lua callee's request
@@ -704,20 +1019,20 @@ static zx_value method_missing(zx_value name) {
 static zx_value method_entry(zx_value mode, zx_value arguments) {
   int policy = (int)zxv_as_number(mode);
   List list = list_of(arguments);
-  if (list.total < 2) {
+  if (list_total(list) < 2) {
     return operation_error("attempt to call a ", "value", "", "");
   }
-  zx_value object = list_item(arguments, list.fixed, 0);
-  zx_value name = list_item(arguments, list.fixed, 1);
+  zx_value object = list_item(arguments, list, 0);
+  zx_value name = list_item(arguments, list, 1);
   zx_value fn = index_value(object, name);
   if (is_nothing(fn)) {
     return method_missing(name);
   }
-  unsigned count = list.total > 2 ? list.total - 2 : 0;
+  unsigned count = list_total(list) > 2 ? list_total(list) - 2 : 0;
   zx_value *items = malloc((count + 1) * sizeof *items);
   items[0] = object;
   for (unsigned i = 0; i < count; i++) {
-    items[i + 1] = list_item(arguments, list.fixed, i + 2);
+    items[i + 1] = list_item(arguments, list, i + 2);
   }
   return method_call(policy, fn, name, items, count + 1);
 }
@@ -726,20 +1041,12 @@ static zx_value method_entry(zx_value mode, zx_value arguments) {
  * up once. A closure without declared parameter conversions takes self and
  * up to two arguments directly; every other callee gets the variadic entry's
  * call with the same self and arguments. */
-static zx_value method_fixed(zx_value code, zx_value object, zx_value name, zx_value a,
-                             zx_value b, zx_value c) {
-  unsigned value = (unsigned)zxv_as_number(code);
-  int policy = (int)(value >> 2);
-  unsigned count = value & 3u;
-  zx_value last = count == 1 ? a : count == 2 ? b : c;
-  if (count && is_kind(last, T_ARRAY) && zxv_is_pack(last)) {
-    return method_entry(zxv_number(policy), fixed_list(object, name, a, b, c, count));
-  }
-  zx_value fn = index_value(object, name);
+static zx_value method_run(int policy, unsigned count, zx_value object, zx_value name,
+                           zx_value fn, zx_value a, zx_value b, zx_value c) {
   if (is_nothing(fn)) {
     return method_missing(name);
   }
-  if (count < 3 && is_kind(fn, T_FUNCTION) && zxv_is_closure(fn) &&
+  if (count < 3 && (int)zxv_value_type(fn) == T_FUNCTION && zxv_is_closure(fn) &&
       callee_kind(fn) == KEEPS_VALUES) {
     SITE(fn, name, 1);
     zx_value result = count == 0   ? zxv_invoke(fn, object)
@@ -754,6 +1061,19 @@ static zx_value method_fixed(zx_value code, zx_value object, zx_value name, zx_v
   items[2] = b;
   items[3] = c;
   return method_call(policy, fn, name, items, count + 1);
+}
+
+static zx_value method_fixed(zx_value code, zx_value object, zx_value name, zx_value a,
+                             zx_value b, zx_value c) {
+  unsigned value = (unsigned)zxv_as_number(code);
+  int policy = (int)(value >> 2);
+  unsigned count = value & 3u;
+  zx_value last = count == 1 ? a : count == 2 ? b : c;
+  if (count && is_kind(last, T_ARRAY) && zxv_is_pack(last)) {
+    return method_entry(zxv_number(policy), fixed_list(object, name, a, b, c, count));
+  }
+  zx_value fn = index_value(object, name);
+  return method_run(policy, count, object, name, fn, a, b, c);
 }
 
 /* Indexing ----------------------------------------------------------------*/
@@ -796,15 +1116,36 @@ static zx_value promise_method(zx_value method, zx_value arguments) {
   return zxv_call_receiver(method, receiver, span);
 }
 
-/* A field that a program gave a function, such as a constructor's own. Lua
- * functions have no others: the name, length, prototype and methods every
- * function has in other languages are not Lua fields. */
+/* What every function has in other languages. These are no Lua fields, unless a
+ * program or a class gave the function its own. */
+static int function_common(zx_value key) {
+  static const char *const names[] = {"name", "length", "prototype", "constructor",
+                                      "call", "apply",  "bind",      "toString"};
+  char text[16];
+  if (zxv_length(key) >= sizeof text) {
+    return 0;
+  }
+  copy_chars(key, text, sizeof text);
+  for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++) {
+    if (!strcmp(text, names[i])) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* A field of a function, as other languages read it: a static member of a class
+ * or built-in type, or one that a program set. */
 static zx_value function_field(zx_value function, zx_value key) {
+  zx_value field = zxv_get(function, key);
+  if (is_nothing(field) || !function_common(key)) {
+    return native_result(field);
+  }
   zx_value keys = zxv_keys(function);
   unsigned count = (unsigned)zxv_length(keys);
   for (unsigned i = 0; i < count; i++) {
     if (zxv_same(lua_slot(keys, i), key)) {
-      return zxv_get(function, key);
+      return native_result(field);
     }
   }
   return undefined();
@@ -856,10 +1197,78 @@ enum { FIELD_HIT, FIELD_UNUSED, FIELD_FAR };
           FIELD_PROBE(keys, key, mask, slot, found, at2, item2, slot = at2 + 1;        \
                       FIELD_PROBE(keys, key, mask, slot, found, at3, item3, ;))))
 
+static zx_value string_methods(zx_value value) {
+  zx_value metatable = zxv_value_meta(value);
+  return lua_is_table(metatable) ? raw_field(metatable, zxv_string("__index"))
+                                 : undefined();
+}
+
+static zx_value index_hash;
+
+/* A field that OBJECT lacks, from the tables its metatables name in __index. Every
+ * other kind of __index, and a longer probe, takes the ordinary path from OBJECT. */
+static zx_value inherited_field(zx_value object, zx_value key, zx_value name,
+                                zx_value hash) {
+  zx_value index = zxv_string("__index"), table = object;
+  if (is_nothing(index_hash)) {
+    index_hash = zxv_number((double)lua_key_hash(zxv_as_bytes(index)));
+  }
+  for (int depth = 0; depth < 100; depth++) {
+    zx_value metatable = lua_slot(table, 4);
+    if (is_nothing(metatable)) {
+      return undefined();
+    }
+    if (!lua_is_table(metatable)) {
+      break;
+    }
+    zx_value names = lua_slot(metatable, 2);
+    unsigned wide = (unsigned)zxv_length(names) - 1;
+    unsigned at = (unsigned)zxv_as_number(index_hash);
+    int link = FIELD_FAR;
+    {
+      FIELD_SEARCH(names, index, wide, at, link)
+    }
+    if (link == FIELD_FAR) {
+      break;
+    }
+    table = link == FIELD_HIT ? lua_slot(lua_slot(metatable, 3), at) : undefined();
+    if (is_nothing(table)) {
+      return undefined();
+    }
+    if (!lua_is_table(table)) {
+      break;
+    }
+    zx_value keys = lua_slot(table, 2);
+    unsigned mask = (unsigned)zxv_length(keys) - 1;
+    unsigned slot = (unsigned)zxv_as_number(hash);
+    int found = FIELD_FAR;
+    {
+      FIELD_SEARCH(keys, key, mask, slot, found)
+    }
+    if (found == FIELD_FAR) {
+      break;
+    }
+    if (found == FIELD_HIT) {
+      zx_value value = lua_slot(lua_slot(table, 3), slot);
+      if (!is_nothing(value)) {
+        return value;
+      }
+    }
+  }
+  return index_entry(object, key, name);
+}
+
 static zx_value ascii_field(zx_value object, zx_value key, zx_value name,
                             zx_value hash) {
   if (!lua_is_table(object)) {
-    return index_entry(object, key, name);
+    /* A string's methods are the fields of its metatable's __index table. */
+    zx_value methods =
+        (int)zxv_value_type(object) == T_STRING ? string_methods(object) : undefined();
+    if (!lua_is_table(methods)) {
+      return index_entry(object, key, name);
+    }
+    object = methods;
+    name = undefined();
   }
   zx_value keys = lua_slot(object, 2);
   unsigned mask = (unsigned)zxv_length(keys) - 1;
@@ -878,7 +1287,7 @@ static zx_value ascii_field(zx_value object, zx_value key, zx_value name,
   if (is_nothing(lua_slot(object, 4))) {
     return undefined();
   }
-  return index_entry(object, key, name);
+  return inherited_field(object, key, name, hash);
 }
 
 /* The middle unit separates equal-length names with the same prefix and
@@ -936,6 +1345,12 @@ static zx_value field_access(zx_value table, zx_value text, unsigned at, int wri
   return lua_slot(values, slot);
 }
 
+/* The field TEXT, a short name such as a metamethod's, without metamethods. */
+static zx_value raw_field(zx_value table, zx_value text) {
+  double length = zxv_length(text);
+  return field_access(table, text, field_position(text, length), 0, undefined());
+}
+
 static void plain_store(zx_value table, zx_value key, zx_value value) {
   if (is_kind(key, T_STRING) && !zxv_is_bytes(key)) {
     double length = zxv_length(key);
@@ -988,7 +1403,7 @@ static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
       if (!is_kind(metatable, T_TABLE)) {
         return value;
       }
-      handler = zxv_table_get(metatable, zxv_string("__index"));
+      handler = raw_field(metatable, zxv_string("__index"));
       if (is_nothing(handler)) {
         return value;
       }
@@ -1028,6 +1443,12 @@ static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
       }
       handler = metamethod(object, "__index");
       if (is_nothing(handler)) {
+        /* Like a record, a function of another language has no such field. */
+        if (type == T_FUNCTION && is_kind(key, T_STRING) &&
+            !function_common(zxv_as_text(key)) && !lua_is_function(object) &&
+            !level_library_function(object)) {
+          return undefined();
+        }
         /* A redirected lookup no longer describes the named receiver. */
         return index_error(loop ? undefined() : name, object);
       }
@@ -1083,7 +1504,7 @@ static zx_value set_index_entry(zx_value object, zx_value key, zx_value value) {
         zxv_table_set(object, key, value);
         return undefined();
       }
-      handler = zxv_table_get(metatable, zxv_string("__newindex"));
+      handler = raw_field(metatable, zxv_string("__newindex"));
       if (is_nothing(handler)) {
         zxv_table_set(object, key, value);
         return undefined();
@@ -1201,15 +1622,7 @@ static zx_value method_found(zx_value code, zx_value object, zx_value name, zx_v
   unsigned value = (unsigned)zxv_as_number(code);
   int policy = (int)(value >> 2);
   unsigned count = value & 3u;
-  if (is_nothing(fn)) {
-    return method_missing(name);
-  }
-  zx_value *items = malloc(4 * sizeof *items);
-  items[0] = object;
-  items[1] = a;
-  items[2] = b;
-  items[3] = c;
-  return method_call(policy, fn, name, items, count + 1);
+  return method_run(policy, count, object, name, fn, a, b, c);
 }
 
 /* Arithmetic, comparison and concatenation --------------------------------*/
@@ -1490,7 +1903,7 @@ static zx_value join(const zx_value *values, unsigned count, zx_value last) {
 /* The entries receive the values as arguments; the last may be a pack. */
 static zx_value concat_body(zx_value arguments) {
   List list = list_of(arguments);
-  unsigned count = list.total;
+  unsigned count = list_total(list);
   if (!count) {
     return zxv_as_bytes(zxv_string(""));
   }
@@ -1500,7 +1913,7 @@ static zx_value concat_body(zx_value arguments) {
   zx_value *items =
       count <= 8 ? stack_items : malloc((count ? count : 1) * sizeof *items);
   for (unsigned i = 0; i < count; i++) {
-    items[i] = list_item(arguments, list.fixed, i);
+    items[i] = list_item(arguments, list, i);
   }
   zx_value right = items[count - 1];
   unsigned at = count - 1;
@@ -1589,10 +2002,10 @@ static zx_value table_entry(zx_value context, zx_value arguments) {
 static zx_value values_entry(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  unsigned count = list.total;
+  unsigned count = list_total(list);
   zx_value *items = malloc((count ? count : 1) * sizeof *items);
   for (unsigned i = 0; i < count; i++) {
-    items[i] = list_item(arguments, list.fixed, i);
+    items[i] = list_item(arguments, list, i);
   }
   zx_value span = zxv_array_from(items, count);
   free(items);
@@ -1609,13 +2022,10 @@ static zx_value values_fixed(zx_value count_value, zx_value a, zx_value b, zx_va
     return no_values;
   }
   zx_value last = count == 1 ? a : count == 2 ? b : c;
-  zx_value *items = malloc(3 * sizeof *items);
-  items[0] = a;
-  items[1] = b;
-  items[2] = c;
-  zx_value span = zxv_array_from(items, count);
-  free(items);
-  if (count && is_kind(last, T_ARRAY) && zxv_is_pack(last)) {
+  zx_value span = count == 1   ? zxv_list(a)
+                  : count == 2 ? zxv_list(a, b)
+                               : zxv_list(a, b, c);
+  if (zxv_is_pack(last)) {
     return values_entry(undefined(), span);
   }
   return zxv_pack(span);
@@ -1661,7 +2071,7 @@ static zx_value for_number(zx_value value, zx_value which_value) {
  * packs, carrying the exact semantics the native library had. */
 
 static zx_value math_arg(zx_value arguments, List list, unsigned index) {
-  return index < list.total ? list_item(arguments, list.fixed, index) : undefined();
+  return index < list_total(list) ? list_item(arguments, list, index) : undefined();
 }
 
 static int math_is_nil(zx_value value) {
@@ -1684,6 +2094,11 @@ static unsigned math_write(char *out, unsigned at, unsigned capacity,
  * function '?' when the site gives it no name or did not call it, as for a
  * call from a library function such as pcall. */
 static zx_value math_names;
+
+static void math_register(zx_value function, const char *name) {
+  zxv_table_set(math_names, function, zxv_string(name));
+  zxv_table_set(library_shared_names(), function, zxv_string(name));
+}
 
 static zx_value math_error(unsigned index, const char *name, const char *message) {
   zx_value label = zxv_string("?");
@@ -1755,11 +2170,46 @@ static double math_radians(double x) {
   return x * (M_PI / 180.0);
 }
 
+/* Each function takes plain numbers as parameters. Any other call, such as one
+ * with a numeric string or too few arguments, becomes a tail request for the
+ * checked version, which reads the argument list and names what is wrong. */
+#define MATH_CHECKED(name)                                                             \
+  static zx_value checked_##name;                                                      \
+  static zx_value math_##name##_request(void) {                                        \
+    if (!is_kind(checked_##name, T_FUNCTION)) {                                        \
+      checked_##name = zxv_bind(math_##name##_checked, undefined());                   \
+      math_register(checked_##name, #name);                                            \
+    }                                                                                  \
+    return checked_##name;                                                             \
+  }
+
 #define MATH_UNARY(name, function)                                                     \
-  static zx_value math_##name(zx_value context, zx_value arguments) {                  \
+  static zx_value math_##name##_checked(zx_value context, zx_value arguments) {        \
     (void)context;                                                                     \
     List list = list_of(arguments);                                                    \
     return zxv_number(function(math_number(arguments, list, 0, #name)));               \
+  }                                                                                    \
+  MATH_CHECKED(name)                                                                   \
+  static zx_value math_##name(zx_value value) {                                        \
+    if ((int)zxv_value_type(value) == T_NUMBER) {                                      \
+      return zxv_number(function(zxv_as_number(value)));                               \
+    }                                                                                  \
+    return zxv_tail_request(math_##name##_request(), zxv_arguments());                 \
+  }
+
+#define MATH_BINARY(name, function)                                                    \
+  static zx_value math_##name##_checked(zx_value context, zx_value arguments) {        \
+    (void)context;                                                                     \
+    List list = list_of(arguments);                                                    \
+    return zxv_number(function(math_number(arguments, list, 0, #name),                 \
+                               math_number(arguments, list, 1, #name)));               \
+  }                                                                                    \
+  MATH_CHECKED(name)                                                                   \
+  static zx_value math_##name(zx_value a, zx_value b) {                                \
+    if ((int)zxv_value_type(a) == T_NUMBER && (int)zxv_value_type(b) == T_NUMBER) {    \
+      return zxv_number(function(zxv_as_number(a), zxv_as_number(b)));                 \
+    }                                                                                  \
+    return zxv_tail_request(math_##name##_request(), zxv_arguments());                 \
   }
 
 MATH_UNARY(abs, fabs)
@@ -1780,7 +2230,7 @@ MATH_UNARY(tanh, tanh)
 MATH_UNARY(deg, math_degrees)
 MATH_UNARY(rad, math_radians)
 
-static zx_value math_log(zx_value context, zx_value arguments) {
+static zx_value math_log_checked(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
   double x = math_number(arguments, list, 0, "log");
@@ -1795,26 +2245,18 @@ static zx_value math_log(zx_value context, zx_value arguments) {
   return zxv_number(log2(x) * scale);
 }
 
-static zx_value math_atan2(zx_value context, zx_value arguments) {
-  (void)context;
-  List list = list_of(arguments);
-  return zxv_number(atan2(math_number(arguments, list, 0, "atan2"),
-                          math_number(arguments, list, 1, "atan2")));
+MATH_CHECKED(log)
+
+static zx_value math_log(zx_value value, zx_value base) {
+  if ((int)zxv_value_type(value) == T_NUMBER && (int)zxv_value_type(base) == T_VOID) {
+    return zxv_number(log(zxv_as_number(value)));
+  }
+  return zxv_tail_request(math_log_request(), zxv_arguments());
 }
 
-static zx_value math_pow(zx_value context, zx_value arguments) {
-  (void)context;
-  List list = list_of(arguments);
-  return zxv_number(pow(math_number(arguments, list, 0, "pow"),
-                        math_number(arguments, list, 1, "pow")));
-}
-
-static zx_value math_fmod(zx_value context, zx_value arguments) {
-  (void)context;
-  List list = list_of(arguments);
-  return zxv_number(fmod(math_number(arguments, list, 0, "fmod"),
-                         math_number(arguments, list, 1, "fmod")));
-}
+MATH_BINARY(atan2, atan2)
+MATH_BINARY(pow, pow)
+MATH_BINARY(fmod, fmod)
 
 static zx_value math_modf(zx_value context, zx_value arguments) {
   (void)context;
@@ -1853,7 +2295,7 @@ static zx_value math_extreme(zx_value context, zx_value arguments, int maximum,
   (void)context;
   List list = list_of(arguments);
   double best = math_number(arguments, list, 0, name);
-  for (unsigned i = 1; i < list.total; i++) {
+  for (unsigned i = 1; i < list_total(list); i++) {
     double value = math_number(arguments, list, i, name);
     if (maximum ? value > best : value < best) {
       best = value;
@@ -1862,13 +2304,31 @@ static zx_value math_extreme(zx_value context, zx_value arguments, int maximum,
   return zxv_number(best);
 }
 
-static zx_value math_max(zx_value context, zx_value arguments) {
+static zx_value math_max_checked(zx_value context, zx_value arguments) {
   return math_extreme(context, arguments, 1, "max");
 }
 
-static zx_value math_min(zx_value context, zx_value arguments) {
+static zx_value math_min_checked(zx_value context, zx_value arguments) {
   return math_extreme(context, arguments, 0, "min");
 }
+
+MATH_CHECKED(max)
+MATH_CHECKED(min)
+
+/* Two numbers. A third argument is an error when it is nil, so only the real
+ * argument count tells such a call from this one. */
+#define MATH_EXTREME(name, sign)                                                       \
+  static zx_value math_##name(zx_value a, zx_value b) {                                \
+    zx_value arguments = zxv_arguments();                                              \
+    if ((int)zxv_value_type(a) == T_NUMBER && (int)zxv_value_type(b) == T_NUMBER &&    \
+        zxv_length(arguments) == 2.0) {                                                \
+      return zxv_as_number(b) sign zxv_as_number(a) ? b : a;                           \
+    }                                                                                  \
+    return zxv_tail_request(math_##name##_request(), arguments);                       \
+  }
+
+MATH_EXTREME(max, >)
+MATH_EXTREME(min, <)
 
 /* The random state lives at unit level: every chunk in the process shares
  * it, and the shared-core PRNG keeps the exact sequences the native
@@ -1884,27 +2344,52 @@ static double math_random_unit(void) {
   return zx_random_unit(&math_random_state);
 }
 
-static zx_value math_random(zx_value context, zx_value arguments) {
+/* Wide ranges compute the span in the double domain: high - low + 1 in
+ * the integer domain overflows signed arithmetic for extreme arguments. */
+static zx_value math_random_range(double unit, long long low, long long high) {
+  double span = (double)high - (double)low + 1.0;
+  return zxv_number(floor(unit * span) + (double)low);
+}
+
+static zx_value math_random_checked(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
   double unit = math_random_unit();
-  if (list.total == 0) {
+  if (list_total(list) == 0) {
     return zxv_number(unit);
   }
   long long low = 1, high;
-  if (list.total == 1) {
+  if (list_total(list) == 1) {
     high = math_integer(math_number(arguments, list, 0, "random"));
   } else {
     low = math_integer(math_number(arguments, list, 0, "random"));
     high = math_integer(math_number(arguments, list, 1, "random"));
   }
   if (low > high) {
-    return math_error(list.total == 1 ? 0 : 1, "random", "interval is empty");
+    return math_error(list_total(list) == 1 ? 0 : 1, "random", "interval is empty");
   }
-  /* Wide ranges compute the span in the double domain: high - low + 1 in
-     the integer domain overflows signed arithmetic for extreme arguments. */
-  double span = (double)high - (double)low + 1.0;
-  return zxv_number(floor(unit * span) + (double)low);
+  return math_random_range(unit, low, high);
+}
+
+MATH_CHECKED(random)
+
+/* The checked version draws its own number, so a call it must judge draws none
+ * here. */
+static zx_value math_random(zx_value first, zx_value second) {
+  zx_value arguments = zxv_arguments();
+  double count = zxv_length(arguments);
+  if (count == 0.0) {
+    return zxv_number(math_random_unit());
+  }
+  if ((int)zxv_value_type(first) == T_NUMBER &&
+      (count == 1.0 || (count == 2.0 && (int)zxv_value_type(second) == T_NUMBER))) {
+    long long low = count == 1.0 ? 1 : math_integer(zxv_as_number(first));
+    long long high = math_integer(zxv_as_number(count == 1.0 ? first : second));
+    if (low <= high) {
+      return math_random_range(math_random_unit(), low, high);
+    }
+  }
+  return zxv_tail_request(math_random_request(), arguments);
 }
 
 static zx_value math_randomseed(zx_value context, zx_value arguments) {
@@ -1921,51 +2406,47 @@ static zx_value math_randomseed(zx_value context, zx_value arguments) {
   return zxv_pack(span);
 }
 
-/* Construct callback data only when the family opens, so an unused family
- * does not retain callbacks through file-scope pointer initialization. */
-static zx_value math_table(void) {
-  const struct {
-    const char *name;
-    zx_value (*function)(zx_value, zx_value);
-  } math_functions[] = {
-      {"abs", math_abs},
-      {"acos", math_acos},
-      {"asin", math_asin},
-      {"atan", math_atan},
-      {"atan2", math_atan2},
-      {"ceil", math_ceil},
-      {"cos", math_cos},
-      {"cosh", math_cosh},
-      {"deg", math_deg},
-      {"exp", math_exp},
-      {"floor", math_floor},
-      {"fmod", math_fmod},
-      {"frexp", math_frexp},
-      {"ldexp", math_ldexp},
-      {"log", math_log},
-      {"log10", math_log10},
-      {"max", math_max},
-      {"min", math_min},
-      {"modf", math_modf},
-      {"pow", math_pow},
-      {"rad", math_rad},
-      {"random", math_random},
-      {"randomseed", math_randomseed},
-      {"sin", math_sin},
-      {"sinh", math_sinh},
-      {"sqrt", math_sqrt},
-      {"tan", math_tan},
-      {"tanh", math_tanh},
-  };
+static void math_add(zx_value table, const char *name, zx_value function) {
+  zxv_table_set(table, key_of(zxv_string(name)), function);
+  math_register(function, name);
+}
 
+/* Make the functions only when the family opens, so an unused family does not
+ * retain them. */
+#define MATH_DIRECT(name) math_add(table, #name, zxv_callback(math_##name));
+#define MATH_LIST(name) math_add(table, #name, zxv_bind(math_##name, undefined()));
+
+static zx_value math_table(void) {
   zx_value table = zxv_table_new(zxv_number(30.0), zxv_number(30.0));
   math_names = zxv_table_new(zxv_number(0.0), zxv_number(30.0));
-  for (size_t i = 0; i < sizeof math_functions / sizeof math_functions[0]; i++) {
-    zx_value function = zxv_bind(math_functions[i].function, undefined());
-    zxv_table_set(table, key_of(zxv_string(math_functions[i].name)), function);
-    zxv_table_set(math_names, function, zxv_string(math_functions[i].name));
-    zxv_table_set(library_shared_names(), function, zxv_string(math_functions[i].name));
-  }
+  MATH_DIRECT(abs)
+  MATH_DIRECT(acos)
+  MATH_DIRECT(asin)
+  MATH_DIRECT(atan)
+  MATH_DIRECT(atan2)
+  MATH_DIRECT(ceil)
+  MATH_DIRECT(cos)
+  MATH_DIRECT(cosh)
+  MATH_DIRECT(deg)
+  MATH_DIRECT(exp)
+  MATH_DIRECT(floor)
+  MATH_DIRECT(fmod)
+  MATH_LIST(frexp)
+  MATH_LIST(ldexp)
+  MATH_DIRECT(log)
+  MATH_DIRECT(log10)
+  MATH_DIRECT(max)
+  MATH_DIRECT(min)
+  MATH_LIST(modf)
+  MATH_DIRECT(pow)
+  MATH_DIRECT(rad)
+  MATH_DIRECT(random)
+  MATH_LIST(randomseed)
+  MATH_DIRECT(sin)
+  MATH_DIRECT(sinh)
+  MATH_DIRECT(sqrt)
+  MATH_DIRECT(tan)
+  MATH_DIRECT(tanh)
   /* Lua 5.0's math.mod stays as the same function value as math.fmod. */
   zxv_table_set(table, key_of(zxv_string("mod")),
                 zxv_table_get(table, key_of(zxv_string("fmod"))));
@@ -2026,12 +2507,34 @@ static zx_value foreign_read(zx_value object, zx_value key) {
   return value;
 }
 
+/* A list method another language calls on a table: it works on a copy. */
+static zx_value list_method(zx_value bound, zx_value arguments) {
+  zx_value list = table_array(zxv_get(bound, zxv_number(0)));
+  zx_value method = zxv_get(list, zxv_get(bound, zxv_number(1)));
+  return zxv_call_receiver(method, list, arguments);
+}
+
 static zx_value foreign_get(zx_value object, zx_value key) {
-  return foreign_value(foreign_read(object, key));
+  zx_value value = foreign_read(object, key);
+  if (is_nothing(value) && is_kind(key, T_STRING) &&
+      !is_nothing(zxv_table_get(object, zxv_number(1.0))) &&
+      is_kind(zxv_get(zxv_array(), key), T_FUNCTION)) {
+    zx_value bound = zxv_array();
+    lua_store(bound, 0, object);
+    lua_store(bound, 1, key);
+    return zxv_bind(list_method, bound);
+  }
+  return foreign_value(value);
 }
 
 static zx_value foreign_has(zx_value object, zx_value key) {
   return zxv_boolean(!is_nothing(foreign_read(object, key)));
+}
+
+/* A table as the ordinary list another language loops over: a copy of its
+ * sequence, or the value itself when it is no table. */
+static zx_value foreign_list(zx_value value) {
+  return lua_is_table(value) ? table_array(value) : value;
 }
 
 static zx_value foreign_set(zx_value object, zx_value key, zx_value value) {
@@ -2040,16 +2543,21 @@ static zx_value foreign_set(zx_value object, zx_value key, zx_value value) {
 }
 
 static void zx_module_init(void) {
+  index_hash = undefined();
+  chunk_makers = undefined();
+  chunk_values = undefined();
   field_hints = zxv_array();
   lua_store(field_hints, FIELD_HINTS * FIELD_WIDTH - 1, undefined());
   no_values = zxv_pack(zxv_array());
   library_seen = zxv_array();
   lua_store(library_seen, LIBRARY_SEEN - 1, undefined());
   zxv_export("foreign", zxv_callback(foreign_value));
+  zxv_export("foreign_record", zxv_callback(table_record));
   zxv_export("foreign_table", zxv_callback(foreign_table));
   zxv_export("foreign_get", zxv_callback(foreign_get));
   zxv_export("foreign_has", zxv_callback(foreign_has));
   zxv_export("foreign_set", zxv_callback(foreign_set));
+  zxv_export("foreign_list", zxv_callback(foreign_list));
   zxv_export("for_number", zxv_callback(for_number));
   zxv_export("index", zxv_callback(index_entry));
   zxv_export("ascii_field", zxv_callback(ascii_field));
@@ -2072,11 +2580,19 @@ static void zx_module_init(void) {
   zxv_export("concat", zxv_bind(concat_entry, undefined()));
   zxv_export("math_open", zxv_bind(math_open, undefined()));
   zxv_export("call_fixed", zxv_callback(call_fixed));
+  zxv_export("call_many", zxv_callback(call_many));
+  zxv_export("chunk_add", zxv_callback(chunk_add));
+  zxv_export("chunk_new", zxv_callback(chunk_new));
+  zxv_export("chunk_require", zxv_callback(chunk_require));
   zxv_export("method_fixed", zxv_callback(method_fixed));
   zxv_export("result", zxv_callback(result_entry));
   zxv_export("tail_fixed", zxv_callback(tail_fixed));
+  zxv_export("no_values", no_values);
   tail_library = zxv_list(no_values);
   zxv_export("tail_library", tail_library);
+  zxv_export("loop_next", zxv_callback(loop_next));
+  zxv_export("loop_value", zxv_callback(loop_value));
+  zxv_export("loop_function", zxv_callback(loop_function));
   zxv_export("length", zxv_callback(length_entry));
   zxv_export("record", zxv_bind(record_entry, undefined()));
   zxv_export("method_found", zxv_callback(method_found));

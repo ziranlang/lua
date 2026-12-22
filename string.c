@@ -16,24 +16,6 @@
  * strings already have the required representation and never enter here. */
 enum { SHORT_TEXT = 64 };
 
-static zx_value short_texts;
-
-/* The checked versions of the direct functions below. */
-static zx_value checked_byte, checked_find, checked_match, checked_sub;
-
-/* A short text as its bytes. The latest text of each length keeps them. */
-static zx_value short_bytes(zx_value value, double length) {
-  unsigned at = (unsigned)length * 2;
-  zx_value cache = short_texts;
-  if (zxv_same(lua_slot(cache, at), value)) {
-    return lua_slot(cache, at + 1);
-  }
-  zx_value bytes = zxv_as_bytes(value);
-  lua_store(cache, at, value);
-  lua_store(cache, at + 1, bytes);
-  return bytes;
-}
-
 /* luaL_checklstring: a string as its bytes, or a number as its %.14g text. */
 static zx_value string_argument(zx_value arguments, List list, unsigned index,
                                 const char *function) {
@@ -41,10 +23,6 @@ static zx_value string_argument(zx_value arguments, List list, unsigned index,
   if (is_kind(value, T_STRING)) {
     if (zxv_is_bytes(value)) {
       return value;
-    }
-    double length = zxv_length(value);
-    if (length <= SHORT_TEXT) {
-      return short_bytes(value, length);
     }
     return zxv_as_bytes(value);
   }
@@ -185,10 +163,18 @@ static zx_value buffer_string(Buffer *b) {
 
 /* Simple functions -----------------------------------------------------------*/
 
-static zx_value string_len(zx_value context, zx_value arguments) {
+static zx_value len_checked(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
   return zxv_number(zxv_length(string_argument(arguments, list, 0, "len")));
+}
+
+LIBRARY_DIRECT(direct_len, "len", len_checked)
+
+static zx_value string_len(zx_value bytes) {
+  bytes = zxv_as_bytes(bytes);
+  return (int)zxv_value_type(bytes) == T_STRING ? zxv_number(zxv_length(bytes))
+                                                : direct_len_other(zxv_arguments());
 }
 
 static zx_value sub_range(zx_value context, zx_value arguments) {
@@ -205,9 +191,12 @@ static zx_value sub_range(zx_value context, zx_value arguments) {
   return zxv_units(bytes, (double)(start - 1), (double)(end - start + 1));
 }
 
+LIBRARY_DIRECT(direct_sub, "sub", sub_range)
+
 /* In-range positions on a byte string need no argument list or conversion.
  * Check the bounds before truncation. */
 static zx_value string_sub(zx_value bytes, zx_value first, zx_value last) {
+  bytes = zxv_as_bytes(bytes);
   if (zxv_is_bytes(bytes) && is_kind(first, T_NUMBER)) {
     double length = zxv_length(bytes);
     double start = zxv_as_number(first);
@@ -219,10 +208,7 @@ static zx_value string_sub(zx_value bytes, zx_value first, zx_value last) {
       return zxv_units(bytes, (double)at, (double)((unsigned)end - at));
     }
   }
-  if (!is_kind(checked_sub, T_FUNCTION)) {
-    checked_sub = library_function("sub", sub_range);
-  }
-  return zxv_tail_request(checked_sub, zxv_arguments());
+  return direct_sub_other(zxv_arguments());
 }
 
 static zx_value string_case(zx_value arguments, int upper, const char *function) {
@@ -353,28 +339,28 @@ static zx_value byte_range(zx_value context, zx_value arguments) {
   return result;
 }
 
+LIBRARY_DIRECT(direct_byte, "byte", byte_range)
+
 /* One byte of a string needs no argument list. */
 static zx_value string_byte(zx_value bytes, zx_value index, zx_value end) {
+  bytes = zxv_as_bytes(bytes);
   if (zxv_is_bytes(bytes) && is_kind(index, T_NUMBER) && is_kind(end, T_VOID)) {
     double position = zxv_as_number(index);
     if (position >= 1.0 && position <= zxv_length(bytes)) {
       return zxv_number(zxv_char_code(bytes, (double)((unsigned)position - 1)));
     }
   }
-  if (!is_kind(checked_byte, T_FUNCTION)) {
-    checked_byte = library_function("byte", byte_range);
-  }
-  return zxv_tail_request(checked_byte, zxv_arguments());
+  return direct_byte_other(zxv_arguments());
 }
 
-static zx_value string_char(zx_value context, zx_value arguments) {
+static zx_value char_checked(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  char *data = malloc(list.total ? list.total : 1);
+  char *data = malloc(list_total(list) ? list_total(list) : 1);
   if (!data) {
     return fail("not enough memory", "", "", "");
   }
-  for (unsigned i = 0; i < list.total; i++) {
+  for (unsigned i = 0; i < list_total(list); i++) {
     long long c = string_integer(arguments, list, i, "char");
     if (c < 0 || c > 255) {
       free(data);
@@ -382,9 +368,24 @@ static zx_value string_char(zx_value context, zx_value arguments) {
     }
     data[i] = (char)c;
   }
-  zx_value result = zxv_bytes_from(data, list.total);
+  zx_value result = zxv_bytes_from(data, list_total(list));
   free(data);
   return result;
+}
+
+LIBRARY_DIRECT(direct_char, "char", char_checked)
+
+/* One byte. A second argument, nil included, takes the list. */
+static zx_value string_char(zx_value code) {
+  zx_value arguments = zxv_arguments();
+  double number = zxv_length(arguments) == 1.0 && is_kind(code, T_NUMBER)
+                      ? zxv_as_number(code)
+                      : -1.0;
+  if (number >= 0.0 && number < 256.0) {
+    char byte = (char)(int)number;
+    return zxv_bytes_from(&byte, 1);
+  }
+  return direct_char_other(arguments);
 }
 
 /* format ---------------------------------------------------------------------*/
@@ -719,7 +720,7 @@ static zx_value string_format(zx_value context, zx_value arguments) {
       continue;
     }
     /* As in Lua 5.1, every conversion first needs its argument. */
-    if (argument >= list.total) {
+    if (argument >= list_total(list)) {
       free(format);
       free(out.data);
       return library_argument_error(argument, "format", "no value");
@@ -1015,6 +1016,8 @@ static zx_value find_checked(zx_value context, zx_value arguments) {
   return find_or_match(arguments, 1, "find");
 }
 
+LIBRARY_DIRECT(direct_find, "find", find_checked)
+
 /* A plain search, or the byte class used last, from an in-range position
  * needs no argument list and no copy of the pattern. */
 static zx_value string_find(zx_value subject, zx_value pattern, zx_value init,
@@ -1030,10 +1033,10 @@ static zx_value string_find(zx_value subject, zx_value pattern, zx_value init,
         start == (double)(unsigned)start &&
         (zxv_is_bytes(subject) || size <= (double)SHORT_TEXT)) {
       if (!zxv_is_bytes(subject)) {
-        subject = short_bytes(subject, size);
+        subject = zxv_as_bytes(subject);
       }
       if (!zxv_is_bytes(pattern)) {
-        pattern = short_bytes(pattern, width);
+        pattern = zxv_as_bytes(pattern);
       }
       unsigned from = (unsigned)start - 1;
       if (zxv_same(plain, zxv_boolean(1))) {
@@ -1050,16 +1053,15 @@ static zx_value string_find(zx_value subject, zx_value pattern, zx_value init,
       }
     }
   }
-  if (!is_kind(checked_find, T_FUNCTION)) {
-    checked_find = library_function("find", find_checked);
-  }
-  return zxv_tail_request(checked_find, zxv_arguments());
+  return direct_find_other(zxv_arguments());
 }
 
 static zx_value match_checked(zx_value context, zx_value arguments) {
   (void)context;
   return find_or_match(arguments, 0, "match");
 }
+
+LIBRARY_DIRECT(direct_match, "match", match_checked)
 
 static zx_value string_match(zx_value subject, zx_value pattern, zx_value init) {
   if (is_kind(subject, T_STRING) && is_kind(pattern, T_STRING) &&
@@ -1068,18 +1070,15 @@ static zx_value string_match(zx_value subject, zx_value pattern, zx_value init) 
     if ((zxv_is_bytes(subject) || size <= (double)SHORT_TEXT) &&
         (zxv_is_bytes(pattern) || width <= (double)SHORT_TEXT)) {
       if (!zxv_is_bytes(subject)) {
-        subject = short_bytes(subject, size);
+        subject = zxv_as_bytes(subject);
       }
       if (!zxv_is_bytes(pattern)) {
-        pattern = short_bytes(pattern, width);
+        pattern = zxv_as_bytes(pattern);
       }
       return search(subject, pattern, 1.0, 0, 0);
     }
   }
-  if (!is_kind(checked_match, T_FUNCTION)) {
-    checked_match = library_function("match", match_checked);
-  }
-  return zxv_tail_request(checked_match, zxv_arguments());
+  return direct_match_other(zxv_arguments());
 }
 
 /* The gmatch iterator: its state table holds the subject, the pattern and
@@ -1128,7 +1127,7 @@ static zx_value string_gmatch(zx_value context, zx_value arguments) {
   zxv_table_set(state, zxv_number(1), subject);
   zxv_table_set(state, zxv_number(2), pattern);
   zxv_table_set(state, zxv_number(3), zxv_number(0));
-  return zxv_bind(gmatch_step, state);
+  return library_iterator(zxv_bind(gmatch_step, state));
 }
 
 /* Appends what replaces one match: the original text for nil or false,
@@ -1159,8 +1158,9 @@ static zx_value string_gsub(zx_value context, zx_value arguments) {
   zx_value pattern_value = string_argument(arguments, list, 1, "gsub");
   zx_value replacement = library_argument(arguments, list, 2);
   int replace_text = is_kind(replacement, T_STRING) || is_kind(replacement, T_NUMBER);
-  if (!replace_text && !is_kind(replacement, T_TABLE) &&
-      !is_kind(replacement, T_FUNCTION)) {
+  int replace_table =
+      is_kind(replacement, T_TABLE) || library_foreign(replacement) == FOREIGN_RECORD;
+  if (!replace_text && !replace_table && !is_kind(replacement, T_FUNCTION)) {
     return library_argument_error(2, "gsub", "string/function/table expected");
   }
   zx_value replacement_text =
@@ -1208,7 +1208,7 @@ static zx_value string_gsub(zx_value context, zx_value arguments) {
             gsub_value(&out, capture, cursor, end);
           }
         }
-      } else if (is_kind(replacement, T_TABLE)) {
+      } else if (replace_table) {
         zx_value key = pattern_capture(&m, 0, cursor, end, NULL);
         zx_value value = zxv_call3(zx_import("./lua.c", "index"), replacement, key,
                                    library_text(""));
@@ -1304,12 +1304,12 @@ static zx_value string_open(zx_value context, zx_value arguments) {
     return undefined();
   }
   string_add(arguments, "byte", zxv_callback(string_byte));
-  string_add(arguments, "char", library_function("char", string_char));
+  string_add(arguments, "char", zxv_callback(string_char));
   string_add(arguments, "find", zxv_callback(string_find));
   string_add(arguments, "format", library_function("format", string_format));
   string_add(arguments, "gmatch", library_function("gmatch", string_gmatch));
   string_add(arguments, "gsub", library_function("gsub", string_gsub));
-  string_add(arguments, "len", library_function("len", string_len));
+  string_add(arguments, "len", zxv_callback(string_len));
   string_add(arguments, "lower", library_function("lower", string_lower));
   string_add(arguments, "match", zxv_callback(string_match));
   string_add(arguments, "rep", library_function("rep", string_rep));
@@ -1320,18 +1320,16 @@ static zx_value string_open(zx_value context, zx_value arguments) {
 }
 
 static void zx_module_init(void) {
-  short_texts = zxv_array();
-  lua_store(short_texts, SHORT_TEXT * 2 + 1, undefined());
   zxv_export("open", zxv_bind(string_open, undefined()));
   zxv_export("prepare", zxv_bind(string_prepare, undefined()));
   zxv_export("install", zxv_bind(string_install, undefined()));
   zxv_export("byte", zxv_callback(string_byte));
-  zxv_export("char", zxv_bind(string_char, undefined()));
+  zxv_export("char", zxv_callback(string_char));
   zxv_export("find", zxv_callback(string_find));
   zxv_export("format", zxv_bind(string_format, undefined()));
   zxv_export("gmatch", zxv_bind(string_gmatch, undefined()));
   zxv_export("gsub", zxv_bind(string_gsub, undefined()));
-  zxv_export("len", zxv_bind(string_len, undefined()));
+  zxv_export("len", zxv_callback(string_len));
   zxv_export("lower", zxv_bind(string_lower, undefined()));
   zxv_export("match", zxv_callback(string_match));
   zxv_export("rep", zxv_bind(string_rep, undefined()));

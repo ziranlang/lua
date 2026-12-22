@@ -12,6 +12,12 @@ static zx_value table_item(zx_value table, double index) {
   return zxv_table_get(table, zxv_number(index));
 }
 
+/* Item INDEX, counted from 1, of TABLE. Most items lie in the dense part DENSE. */
+#define TABLE_ITEM(table, dense, index)                                                \
+  (zxv_length(dense) >= (double)(index) && (index) > 0                                 \
+       ? lua_slot(dense, (index) - 1)                                                  \
+       : table_item(table, (double)(index)))
+
 static void table_store(zx_value table, double index, zx_value value) {
   zxv_table_set(table, zxv_number(index), value);
 }
@@ -24,6 +30,24 @@ static zx_value table_argument(zx_value arguments, List list, unsigned index,
     return library_type_error(arguments, list, index, function, "table");
   }
   return value;
+}
+
+/* A Lua table, or a table with the items of a foreign collection. */
+static zx_value table_readable(zx_value arguments, List list, const char *function) {
+  zx_value value = library_argument(arguments, list, 0);
+  if (is_kind(value, T_TABLE)) {
+    return value;
+  }
+  return library_foreign(value) ? library_foreign_copy(value)
+                                : table_argument(arguments, list, 0, function);
+}
+
+/* The border of a table, or the length of a foreign list. */
+static double table_size(zx_value arguments, List list, zx_value table) {
+  zx_value value = library_argument(arguments, list, 0);
+  int kind = is_kind(value, T_TABLE) ? FOREIGN_NONE : library_foreign(value);
+  return kind == FOREIGN_LIST || kind == FOREIGN_VIEW ? zxv_length(value)
+                                                      : zxv_table_length(table);
 }
 
 /* luaL_checkint: a number truncated as the C cast to int does. */
@@ -58,15 +82,57 @@ static zx_value table_call2(zx_value function, zx_value a, zx_value b) {
 
 /* insert and remove ----------------------------------------------------------*/
 
-static zx_value table_insert(zx_value context, zx_value arguments) {
+/* insert into the foreign list itself, which keeps no holes. */
+static zx_value foreign_insert(zx_value arguments, List list) {
+  zx_value items = library_argument(arguments, list, 0);
+  if (library_foreign(items) != FOREIGN_LIST) {
+    return library_type_error(arguments, list, 0, "insert", "table");
+  }
+  double position = zxv_length(items) + 1.0;
+  if (list_total(list) != 2 && list_total(list) != 3) {
+    return fail("wrong number of arguments to 'insert'", "", "", "");
+  }
+  if (list_total(list) == 3) {
+    double chosen = (double)table_integer(arguments, list, 1, "insert");
+    if (!(chosen >= 1.0 && chosen <= position)) {
+      return library_argument_error(1, "insert", "position out of bounds");
+    }
+    position = chosen;
+  }
+  zx_value value = zxv_call1(zx_import("./lua.c", "foreign"),
+                             library_argument(arguments, list, list_total(list) - 1));
+  zxv_splice(items, position - 1.0, 0.0, zxv_array_from(&value, 1));
+  return library_none();
+}
+
+/* remove from the foreign list itself, which becomes shorter. */
+static zx_value foreign_remove(zx_value arguments, List list) {
+  zx_value items = library_argument(arguments, list, 0);
+  if (library_foreign(items) != FOREIGN_LIST) {
+    return library_type_error(arguments, list, 0, "remove", "table");
+  }
+  long long end = (long long)zxv_length(items);
+  long long position = table_optional(arguments, list, 1, end, "remove");
+  if (!(1 <= position && position <= end)) {
+    return library_none();
+  }
+  zx_value removed = library_foreign_get(items, zxv_number((double)position));
+  zxv_splice(items, (double)position - 1.0, 1.0, zxv_array_from(NULL, 0));
+  return removed;
+}
+
+static zx_value insert_checked(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value table = table_argument(arguments, list, 0, "insert");
+  zx_value table = library_argument(arguments, list, 0);
+  if (!is_kind(table, T_TABLE)) {
+    return foreign_insert(arguments, list);
+  }
   long long end = (long long)zxv_table_length(table) + 1;
   long long position;
-  if (list.total == 2) {
+  if (list_total(list) == 2) {
     position = end;
-  } else if (list.total == 3) {
+  } else if (list_total(list) == 3) {
     position = table_integer(arguments, list, 1, "insert");
     if (position > end) {
       end = position;
@@ -78,18 +144,21 @@ static zx_value table_insert(zx_value context, zx_value arguments) {
     return fail("wrong number of arguments to 'insert'", "", "", "");
   }
   table_store(table, (double)position,
-              library_argument(arguments, list, list.total - 1));
-  return zxv_pack(zxv_array_from(NULL, 0));
+              library_argument(arguments, list, list_total(list) - 1));
+  return library_none();
 }
 
-static zx_value table_remove(zx_value context, zx_value arguments) {
+static zx_value remove_checked(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value table = table_argument(arguments, list, 0, "remove");
+  zx_value table = library_argument(arguments, list, 0);
+  if (!is_kind(table, T_TABLE)) {
+    return foreign_remove(arguments, list);
+  }
   long long end = (long long)zxv_table_length(table);
   long long position = table_optional(arguments, list, 1, end, "remove");
   if (!(1 <= position && position <= end)) {
-    return zxv_pack(zxv_array_from(NULL, 0));
+    return library_none();
   }
   zx_value removed = table_item(table, (double)position);
   for (; position < end; position++) {
@@ -99,124 +168,144 @@ static zx_value table_remove(zx_value context, zx_value arguments) {
   return removed;
 }
 
+LIBRARY_DIRECT(direct_insert, "insert", insert_checked)
+LIBRARY_DIRECT(direct_remove, "remove", remove_checked)
+
+/* insert(t, value) appends. Only the real argument count tells it from
+ * insert(t, position, nil). */
+static zx_value table_insert(zx_value table, zx_value value) {
+  zx_value arguments = zxv_arguments();
+  if (!lua_is_table(table) || zxv_length(arguments) != 2.0) {
+    return direct_insert_other(arguments);
+  }
+  table_store(table, zxv_table_length(table) + 1.0, value);
+  return library_none();
+}
+
+/* remove(t) takes the last item. */
+static zx_value table_remove(zx_value table, zx_value position) {
+  if (!lua_is_table(table) || (int)zxv_value_type(position) != T_VOID) {
+    return direct_remove_other(zxv_arguments());
+  }
+  double end = zxv_table_length(table);
+  if (end < 1.0) {
+    return library_none();
+  }
+  zx_value removed = table_item(table, end);
+  table_store(table, end, undefined());
+  return removed;
+}
+
 /* concat -------------------------------------------------------------------*/
 
-typedef struct {
-  char *data;
-  unsigned length, capacity;
-} Buffer;
+/* Strings joined in pairs of equal count, like the digits of a binary number: the
+ * piece of level k holds 2^k strings. So no text is copied more than log2(count) times,
+ * and the engine copies it. */
+enum { PIECE_LEVELS = 32 };
 
-static void buffer_add(Buffer *b, const char *data, unsigned length) {
-  if (length > 0x7fffffffu - b->length) {
-    free(b->data);
-    b->data = NULL;
-    fail("resulting string too large", "", "", "");
+static zx_value pieces_join(zx_value left, zx_value right) {
+  if (zxv_length(left) + zxv_length(right) > 2147483647.0) {
+    return fail("resulting string too large", "", "", "");
   }
-  if (b->length + length > b->capacity) {
-    unsigned capacity = b->capacity ? b->capacity : 64;
-    while (capacity < b->length + length) {
-      capacity = capacity > 0x3fffffffu ? 0x7fffffffu : capacity * 2;
-    }
-    char *data_ = realloc(b->data, capacity);
-    if (!data_) {
-      free(b->data);
-      b->data = NULL;
-      fail("not enough memory", "", "", "");
-    }
-    b->data = data_;
-    b->capacity = capacity;
-  }
-  memcpy(b->data + b->length, data, length);
-  b->length += length;
+  return zxv_concat(left, right);
 }
 
-/* Appends a string's bytes or a number's %.14g text. */
-static void buffer_value(Buffer *b, zx_value value) {
+static void pieces_add(zx_value *pieces, unsigned count, zx_value piece) {
+  unsigned level = 0;
+  for (; count & 1; count >>= 1) {
+    piece = level < 4 ? zxv_concat(pieces[level], piece)
+                      : pieces_join(pieces[level], piece);
+    level++;
+  }
+  pieces[level] = piece;
+}
+
+/* The COUNT added strings followed by LAST. */
+static zx_value pieces_end(zx_value *pieces, unsigned count, zx_value last) {
+  for (unsigned level = 0; count; count >>= 1, level++) {
+    if (count & 1) {
+      last = pieces_join(pieces[level], last);
+    }
+  }
+  return last;
+}
+
+/* A string's bytes, or a number's %.14g text. */
+static zx_value concat_text(zx_value value) {
   if (is_kind(value, T_NUMBER)) {
     char text[40];
-    unsigned length = format_number(zxv_as_number(value), text);
-    buffer_add(b, text, length);
-    return;
+    format_number(zxv_as_number(value), text);
+    return library_text(text);
   }
-  zx_value bytes = zxv_as_bytes(value);
-  unsigned length = (unsigned)zxv_length(bytes);
-  char *data = zxv_utf8(bytes);
-  if (!data) {
-    free(b->data);
-    b->data = NULL;
-    fail("not enough memory", "", "", "");
-    return;
-  }
-  buffer_add(b, data, length);
-  free(data);
+  return zxv_as_bytes(value);
 }
 
-static void concat_field(Buffer *b, zx_value table, long long index) {
-  zx_value value = table_item(table, (double)index);
-  if (!is_kind(value, T_STRING) && !is_kind(value, T_NUMBER)) {
-    char digits[24];
-    unsigned count = 0;
-    unsigned long long magnitude =
-        index < 0 ? 0ULL - (unsigned long long)index : (unsigned long long)index;
-    char reversed[24];
-    do {
-      reversed[count++] = (char)('0' + (int)(magnitude % 10));
-      magnitude /= 10;
-    } while (magnitude);
-    unsigned written = 0;
-    if (index < 0) {
-      digits[written++] = '-';
-    }
-    while (count) {
-      digits[written++] = reversed[--count];
-    }
-    digits[written] = 0;
-    free(b->data);
-    b->data = NULL;
-    char kind[64];
-    char message[160];
-    unsigned at = library_write(message, 0, sizeof message, "invalid value (");
-    at = library_write(message, at, sizeof message, type_name(value, kind));
-    at = library_write(message, at, sizeof message, ") at index ");
-    library_write(message, at, sizeof message, digits);
-    fail(message, " in table for 'concat'", "", "");
-    return;
+static zx_value concat_invalid(zx_value value, long long index) {
+  char digits[24], kind[64], message[160];
+  format_number((double)index, digits);
+  unsigned at = library_write(message, 0, sizeof message, "invalid value (");
+  at = library_write(message, at, sizeof message, type_name(value, kind));
+  at = library_write(message, at, sizeof message, ") at index ");
+  library_write(message, at, sizeof message, digits);
+  return fail(message, " in table for 'concat'", "", "");
+}
+
+/* Items FIRST to LAST of TABLE with SEPARATOR, a byte string or nil, between them. */
+static zx_value concat_items(zx_value table, zx_value separator, long long first,
+                             long long last) {
+  zx_value pieces[PIECE_LEVELS], dense = lua_slot(table, 1);
+  int separated = !is_nothing(separator) && zxv_length(separator) > 0.0;
+  if (first > last) {
+    return library_text("");
   }
-  buffer_value(b, value);
+  for (unsigned count = 0;; count++, first++) {
+    zx_value value = TABLE_ITEM(table, dense, first);
+    if (!((int)zxv_value_type(value) == T_STRING && zxv_is_bytes(value))) {
+      if (!is_kind(value, T_STRING) && !is_kind(value, T_NUMBER)) {
+        return concat_invalid(value, first);
+      }
+      value = concat_text(value);
+    }
+    if (first == last) {
+      return pieces_end(pieces, count, value);
+    }
+    pieces_add(pieces, count, separated ? zxv_concat(value, separator) : value);
+  }
 }
 
 /* concat(t [, sep [, i [, j]]]): checks the separator before the table, as
  * Lua 5.1 does, and accepts strings and numbers. */
-static zx_value table_concat(zx_value context, zx_value arguments) {
+static zx_value concat_checked(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  Buffer separator = {0};
-  zx_value sep = library_argument(arguments, list, 1);
-  if (!library_is_nil(sep)) {
-    if (!is_kind(sep, T_STRING) && !is_kind(sep, T_NUMBER)) {
-      return library_type_error(arguments, list, 1, "concat", "string");
-    }
-    buffer_value(&separator, sep);
+  zx_value separator = library_argument(arguments, list, 1);
+  if (library_is_nil(separator)) {
+    separator = undefined();
+  } else if (!is_kind(separator, T_STRING) && !is_kind(separator, T_NUMBER)) {
+    return library_type_error(arguments, list, 1, "concat", "string");
+  } else {
+    separator = concat_text(separator);
   }
-  zx_value table = table_argument(arguments, list, 0, "concat");
+  zx_value table = table_readable(arguments, list, "concat");
   long long first = table_optional(arguments, list, 2, 1, "concat");
   long long last = library_is_nil(library_argument(arguments, list, 3))
-                       ? (long long)zxv_table_length(table)
+                       ? (long long)table_size(arguments, list, table)
                        : table_integer(arguments, list, 3, "concat");
-  Buffer out = {0};
-  for (; first < last; first++) {
-    concat_field(&out, table, first);
-    if (separator.length) {
-      buffer_add(&out, separator.data, separator.length);
-    }
+  return concat_items(table, separator, first, last);
+}
+
+/* The usual call: a table, and a string between its items or nothing. */
+LIBRARY_DIRECT(direct_concat, "concat", concat_checked)
+
+static zx_value table_concat(zx_value table, zx_value separator, zx_value first,
+                             zx_value last) {
+  int type = (int)zxv_value_type(separator);
+  if (lua_is_table(table) && (type == T_VOID || type == T_STRING) &&
+      (int)zxv_value_type(first) == T_VOID && (int)zxv_value_type(last) == T_VOID) {
+    return concat_items(table, type == T_STRING ? zxv_as_bytes(separator) : separator,
+                        1, (long long)lua_table_length(table));
   }
-  if (first == last) {
-    concat_field(&out, table, first);
-  }
-  free(separator.data);
-  zx_value result = zxv_bytes_from(out.data ? out.data : "", out.length);
-  free(out.data);
-  return result;
+  return direct_concat_other(zxv_arguments());
 }
 
 /* sort -----------------------------------------------------------------------*/
@@ -225,10 +314,18 @@ typedef struct {
   zx_value table, compare;
 } Sort;
 
+/* The order function may change the table, so every read finds its dense part again. */
+static zx_value sort_item(zx_value table, long index) {
+  zx_value dense = lua_slot(table, 1);
+  return TABLE_ITEM(table, dense, index);
+}
+
 /* a < b by the order function, or by Lua's < with its metamethods. */
 static int sort_less(Sort *s, zx_value a, zx_value b) {
   if (!is_nothing(s->compare)) {
-    return table_truth(table_call2(s->compare, a, b));
+    /* Two arguments, one result. */
+    return table_truth(zxv_invoke(zx_import("./lua.c", "call_fixed"), zxv_number(2),
+                                  s->compare, undefined(), a, b, undefined()));
   }
   if (is_kind(a, T_NUMBER) && is_kind(b, T_NUMBER)) {
     return zxv_as_number(a) < zxv_as_number(b);
@@ -246,7 +343,7 @@ static void sort_invalid(void) {
 static void sort_range(Sort *s, long l, long u) {
   zx_value t = s->table;
   while (l < u) {
-    zx_value a = table_item(t, (double)l), b = table_item(t, (double)u);
+    zx_value a = sort_item(t, l), b = sort_item(t, u);
     if (sort_less(s, b, a)) {
       table_store(t, (double)l, b);
       table_store(t, (double)u, a);
@@ -255,13 +352,13 @@ static void sort_range(Sort *s, long l, long u) {
       break;
     }
     long i = (l + u) / 2;
-    a = table_item(t, (double)i);
-    b = table_item(t, (double)l);
+    a = sort_item(t, i);
+    b = sort_item(t, l);
     if (sort_less(s, a, b)) {
       table_store(t, (double)i, b);
       table_store(t, (double)l, a);
     } else {
-      zx_value c = table_item(t, (double)u);
+      zx_value c = sort_item(t, u);
       if (sort_less(s, c, a)) {
         table_store(t, (double)i, c);
         table_store(t, (double)u, a);
@@ -270,20 +367,20 @@ static void sort_range(Sort *s, long l, long u) {
     if (u - l == 2) {
       break;
     }
-    zx_value pivot = table_item(t, (double)i);
-    zx_value next = table_item(t, (double)(u - 1));
+    zx_value pivot = sort_item(t, i);
+    zx_value next = sort_item(t, u - 1);
     table_store(t, (double)i, next);
     table_store(t, (double)(u - 1), pivot);
     i = l;
     long j = u - 1;
     for (;;) {
       zx_value low, high;
-      while (low = table_item(t, (double)++i), sort_less(s, low, pivot)) {
+      while (low = sort_item(t, ++i), sort_less(s, low, pivot)) {
         if (i > u) {
           sort_invalid();
         }
       }
-      while (high = table_item(t, (double)--j), sort_less(s, pivot, high)) {
+      while (high = sort_item(t, --j), sort_less(s, pivot, high)) {
         if (j < l) {
           sort_invalid();
         }
@@ -294,8 +391,8 @@ static void sort_range(Sort *s, long l, long u) {
       table_store(t, (double)i, high);
       table_store(t, (double)j, low);
     }
-    zx_value last = table_item(t, (double)(u - 1));
-    zx_value middle = table_item(t, (double)i);
+    zx_value last = sort_item(t, u - 1);
+    zx_value middle = sort_item(t, i);
     table_store(t, (double)(u - 1), middle);
     table_store(t, (double)i, last);
     if (i - l < u - i) {
@@ -372,49 +469,87 @@ static void sort_numbers(double *v, long l, long u) {
   }
 }
 
-static zx_value table_sort(zx_value context, zx_value arguments) {
-  (void)context;
-  List list = list_of(arguments);
-  zx_value table = table_argument(arguments, list, 0, "sort");
-  long count = (long)zxv_table_length(table);
-  zx_value compare = library_argument(arguments, list, 1);
-  if (!library_is_nil(compare) && !is_kind(compare, T_FUNCTION)) {
-    return library_type_error(arguments, list, 1, "sort", "function");
-  }
+static void sort_table(zx_value table, long count, zx_value compare) {
   Sort s = {table, library_is_nil(compare) ? undefined() : compare};
   if (is_nothing(s.compare) && count > 1) {
     double *values = malloc(((size_t)count + 2) * sizeof *values);
     if (!values) {
-      return fail("not enough memory", "", "", "");
+      fail("not enough memory", "", "", "");
+      return;
     }
-    long i = 1;
+    zx_value dense = lua_slot(table, 1);
+    long i = 1, ordered = 1;
     for (; i <= count; i++) {
-      zx_value item = table_item(table, (double)i);
-      if (!is_kind(item, T_NUMBER)) {
+      zx_value item = TABLE_ITEM(table, dense, i);
+      if ((int)zxv_value_type(item) != T_NUMBER) {
         break;
       }
-      values[i] = zxv_as_number(item);
-    }
-    if (i > count) {
+      double value = zxv_as_number(item);
       /* NaN breaks the order, and Lua's scans can then run past the range
          and fail; leave that to the table path. */
-      int clean = 1;
-      for (long k = 1; k <= count; k++) {
-        clean &= values[k] == values[k];
+      if (value != value) {
+        break;
       }
-      if (clean) {
+      values[i] = value;
+      ordered += i > 1 && values[i - 1] < value;
+    }
+    if (i > count) {
+      if (ordered < count) {
         sort_numbers(values, 1, count);
         for (long k = 1; k <= count; k++) {
-          table_store(table, (double)k, zxv_number(values[k]));
+          if (zxv_length(dense) >= (double)k) {
+            lua_store(dense, k - 1, zxv_number(values[k]));
+          } else {
+            table_store(table, (double)k, zxv_number(values[k]));
+          }
         }
-        free(values);
-        return zxv_pack(zxv_array_from(NULL, 0));
       }
+      free(values);
+      return;
     }
     free(values);
   }
   sort_range(&s, 1, count);
-  return zxv_pack(zxv_array_from(NULL, 0));
+}
+
+/* A foreign list is ordered in a table, then written back in one go, so an order
+ * function that fails leaves it as it was. */
+static zx_value sort_checked(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value table = library_argument(arguments, list, 0);
+  int kind = is_kind(table, T_TABLE) ? FOREIGN_NONE : library_foreign(table);
+  int copied = kind == FOREIGN_LIST || kind == FOREIGN_VIEW;
+  if (!copied) {
+    table = table_argument(arguments, list, 0, "sort");
+  }
+  zx_value compare = library_argument(arguments, list, 1);
+  if (!library_is_nil(compare) && !is_kind(compare, T_FUNCTION)) {
+    return library_type_error(arguments, list, 1, "sort", "function");
+  }
+  if (!copied) {
+    sort_table(table, (long)zxv_table_length(table), compare);
+    return library_none();
+  }
+  zx_value sorted = library_foreign_copy(table);
+  long count = (long)zxv_length(table);
+  sort_table(sorted, count, compare);
+  for (long i = 1; i <= count; i++) {
+    library_foreign_set(table, zxv_number((double)i), table_item(sorted, (double)i));
+  }
+  return library_none();
+}
+
+/* The usual call: a table, and an order function or nothing. */
+LIBRARY_DIRECT(direct_sort, "sort", sort_checked)
+
+static zx_value table_sort(zx_value table, zx_value compare) {
+  int type = (int)zxv_value_type(compare);
+  if (lua_is_table(table) && (type == T_VOID || type == T_FUNCTION)) {
+    sort_table(table, (long)lua_table_length(table), compare);
+    return zxv_pack(zxv_array_from(NULL, 0));
+  }
+  return direct_sort_other(zxv_arguments());
 }
 
 /* maxn and the Lua 5.1 compatibility entries --------------------------------*/
@@ -422,7 +557,7 @@ static zx_value table_sort(zx_value context, zx_value arguments) {
 static zx_value table_maxn(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value table = table_argument(arguments, list, 0, "maxn");
+  zx_value table = table_readable(arguments, list, "maxn");
   double maximum = 0.0;
   zx_value key = undefined();
   for (;;) {
@@ -441,10 +576,26 @@ static zx_value table_maxn(zx_value context, zx_value arguments) {
 static zx_value table_foreach(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value table = table_argument(arguments, list, 0, "foreach");
+  zx_value table = library_argument(arguments, list, 0);
+  int foreign = is_kind(table, T_TABLE) ? FOREIGN_NONE : library_foreign(table);
+  if (!foreign) {
+    table = table_argument(arguments, list, 0, "foreach");
+  }
   zx_value function = library_argument(arguments, list, 1);
   if (!is_kind(function, T_FUNCTION)) {
     return library_type_error(arguments, list, 1, "foreach", "function");
+  }
+  if (foreign) {
+    zx_value keys = library_foreign_keys(table);
+    unsigned count = (unsigned)zxv_length(is_nothing(keys) ? table : keys);
+    for (unsigned i = 0; i < count; i++) {
+      zx_value key = library_foreign_key(keys, i);
+      zx_value result = table_call2(function, key, library_foreign_get(table, key));
+      if (!library_is_nil(result)) {
+        return result;
+      }
+    }
+    return undefined();
   }
   zx_value key = undefined();
   for (;;) {
@@ -463,8 +614,8 @@ static zx_value table_foreach(zx_value context, zx_value arguments) {
 static zx_value table_foreachi(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value table = table_argument(arguments, list, 0, "foreachi");
-  double count = zxv_table_length(table);
+  zx_value table = table_readable(arguments, list, "foreachi");
+  double count = table_size(arguments, list, table);
   zx_value function = library_argument(arguments, list, 1);
   if (!is_kind(function, T_FUNCTION)) {
     return library_type_error(arguments, list, 1, "foreachi", "function");
@@ -481,7 +632,8 @@ static zx_value table_foreachi(zx_value context, zx_value arguments) {
 static zx_value table_getn(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  return zxv_number(zxv_table_length(table_argument(arguments, list, 0, "getn")));
+  zx_value table = table_readable(arguments, list, "getn");
+  return zxv_number(table_size(arguments, list, table));
 }
 
 static zx_value table_setn(zx_value context, zx_value arguments) {
@@ -499,37 +651,25 @@ static zx_value table_array(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
   zx_value foreign = zx_import("./lua.c", "foreign");
-  zx_value *items = malloc((list.total ? list.total : 1) * sizeof *items);
+  zx_value *items = malloc((list_total(list) ? list_total(list) : 1) * sizeof *items);
   if (!items) {
     return fail("not enough memory", "", "", "");
   }
-  for (unsigned i = 0; i < list.total; i++) {
+  for (unsigned i = 0; i < list_total(list); i++) {
     items[i] = zxv_call1(foreign, library_argument(arguments, list, i));
   }
-  zx_value array = zxv_array_from(items, list.total);
+  zx_value array = zxv_array_from(items, list_total(list));
   free(items);
   return array;
 }
 
-/* torecord(t): a ZX record of the table's string keys, as text. */
+/* torecord(t): a ZX record of the table's string keys, as text. The shorter keys
+ * come first, and keys of one length in alphabetical order. */
 static zx_value table_torecord(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
   zx_value table = table_argument(arguments, list, 0, "torecord");
-  zx_value foreign = zx_import("./lua.c", "foreign");
-  zx_value record = zxv_object();
-  zx_value key = undefined();
-  for (;;) {
-    zx_value entry = zxv_table_entry(table, key);
-    if (is_nothing(entry)) {
-      return record;
-    }
-    key = zxv_get(entry, zxv_number(0.0));
-    if (is_kind(key, T_STRING)) {
-      zxv_set(record, zxv_as_text(key),
-              zxv_call1(foreign, zxv_get(entry, zxv_number(1.0))));
-    }
-  }
+  return zxv_call1(zx_import("./lua.c", "foreign_record"), table);
 }
 
 /* The family -----------------------------------------------------------------*/
@@ -571,11 +711,9 @@ static zx_value table_install(zx_value context, zx_value arguments) {
   return undefined();
 }
 
-static void table_add(zx_value arguments, const char *name,
-                      zx_value (*function)(zx_value, zx_value)) {
+static void table_add(zx_value arguments, const char *name, zx_value function) {
   zx_value items[4] = {zxv_get(arguments, zxv_number(0)),
-                       zxv_get(arguments, zxv_number(1)), zxv_string(name),
-                       library_function(name, function)};
+                       zxv_get(arguments, zxv_number(1)), zxv_string(name), function};
   table_install(undefined(), zxv_array_from(items, 4));
 }
 
@@ -584,17 +722,17 @@ static zx_value table_open(zx_value context, zx_value arguments) {
   if (is_nothing(table)) {
     return undefined();
   }
-  table_add(arguments, "array", table_array);
-  table_add(arguments, "concat", table_concat);
-  table_add(arguments, "foreach", table_foreach);
-  table_add(arguments, "foreachi", table_foreachi);
-  table_add(arguments, "getn", table_getn);
-  table_add(arguments, "insert", table_insert);
-  table_add(arguments, "maxn", table_maxn);
-  table_add(arguments, "remove", table_remove);
-  table_add(arguments, "setn", table_setn);
-  table_add(arguments, "sort", table_sort);
-  table_add(arguments, "torecord", table_torecord);
+  table_add(arguments, "array", library_function("array", table_array));
+  table_add(arguments, "concat", zxv_callback(table_concat));
+  table_add(arguments, "foreach", library_function("foreach", table_foreach));
+  table_add(arguments, "foreachi", library_function("foreachi", table_foreachi));
+  table_add(arguments, "getn", library_function("getn", table_getn));
+  table_add(arguments, "insert", zxv_callback(table_insert));
+  table_add(arguments, "maxn", library_function("maxn", table_maxn));
+  table_add(arguments, "remove", zxv_callback(table_remove));
+  table_add(arguments, "setn", library_function("setn", table_setn));
+  table_add(arguments, "sort", zxv_callback(table_sort));
+  table_add(arguments, "torecord", library_function("torecord", table_torecord));
   return table;
 }
 
@@ -603,14 +741,14 @@ static void zx_module_init(void) {
   zxv_export("prepare", zxv_bind(table_prepare, undefined()));
   zxv_export("install", zxv_bind(table_install, undefined()));
   zxv_export("array", zxv_bind(table_array, undefined()));
-  zxv_export("concat", zxv_bind(table_concat, undefined()));
+  zxv_export("concat", zxv_callback(table_concat));
   zxv_export("foreach", zxv_bind(table_foreach, undefined()));
   zxv_export("foreachi", zxv_bind(table_foreachi, undefined()));
   zxv_export("getn", zxv_bind(table_getn, undefined()));
-  zxv_export("insert", zxv_bind(table_insert, undefined()));
+  zxv_export("insert", zxv_callback(table_insert));
   zxv_export("maxn", zxv_bind(table_maxn, undefined()));
-  zxv_export("remove", zxv_bind(table_remove, undefined()));
+  zxv_export("remove", zxv_callback(table_remove));
   zxv_export("setn", zxv_bind(table_setn, undefined()));
-  zxv_export("sort", zxv_bind(table_sort, undefined()));
+  zxv_export("sort", zxv_callback(table_sort));
   zxv_export("torecord", zxv_bind(table_torecord, undefined()));
 }

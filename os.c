@@ -197,8 +197,8 @@ static int os_mktime(double year, double month, double day, double hour, double 
   double clock_seconds = hour * 3600.0 + minute * 60.0 + second;
   double estimate = days * 86400.0 + clock_seconds;
   if (!(estimate > -9e18 && estimate < 9e18) ||
-      (!os_host &&
-       (!os_local_range(estimate - 172800.0) || !os_local_range(estimate + 172800.0)))) {
+      (!os_host && (!os_local_range(estimate - 172800.0) ||
+                    !os_local_range(estimate + 172800.0)))) {
     return 0;
   }
   long long wall = (long long)days * 86400LL + (long long)clock_seconds;
@@ -565,7 +565,7 @@ static zx_value os_time(zx_value context, zx_value arguments) {
   if (library_is_nil(table)) {
     return zxv_number(os_now());
   }
-  if (!is_kind(table, T_TABLE)) {
+  if (!is_kind(table, T_TABLE) && library_foreign(table) != FOREIGN_RECORD) {
     return library_type_error(arguments, list, 0, "time", "table");
   }
   double second, minute, hour, day, month, year;

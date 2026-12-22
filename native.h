@@ -293,8 +293,8 @@ static inline ZxValue zlua_first(ZxValue value) {
 
 enum { ZLUA_KEEP = 1 };
 
-static inline ZxValue zlua_call(ZxRuntime *r, int keep, ZxValue function,
-                                const ZxValue *args, size_t n) {
+static inline ZxValue *zlua_call_items(ZxValue function, const ZxValue *args,
+                                       size_t n) {
   if (n > SIZE_MAX / sizeof(ZxValue) - 2) {
     zx_error("too many call arguments");
   }
@@ -307,9 +307,26 @@ static inline ZxValue zlua_call(ZxRuntime *r, int keep, ZxValue function,
   if (n) {
     memcpy(items + 2, args, n * sizeof *args);
   }
+  return items;
+}
+
+static inline ZxValue zlua_call(ZxRuntime *r, int keep, ZxValue function,
+                                const ZxValue *args, size_t n) {
+  ZxValue *items = zlua_call_items(function, args, n);
   ZxValue result = zlua_entry(r, "lua", keep ? "call_keep" : "call", items, n + 2);
   free(items);
   return result;
+}
+
+/* Like zlua_call, but returns 0 with the raised value in RESULT after an error.
+ * A Lua function called with zx_protected_call returns its first result only. */
+static inline int zlua_protected_call(ZxRuntime *r, int keep, ZxValue function,
+                                      const ZxValue *args, size_t n, ZxValue *result) {
+  ZxValue entry = zlua_export(r, "lua", keep ? "call_keep" : "call");
+  ZxValue *items = zlua_call_items(function, args, n);
+  int ok = zx_protected_call(r, entry, items, n + 2, result);
+  free(items);
+  return ok;
 }
 
 static inline ZxValue zlua_index(ZxRuntime *r, ZxValue object, ZxValue key) {
