@@ -9,10 +9,10 @@
 #include <zx.h>
 #include "library.h"
 
-/* LuaJIT 2.1's defaults for an installation under /usr/local. */
+/* Lua 5.1's defaults for an installation under /usr/local. */
 #define PACKAGE_PATH                                                                   \
-  "./?.lua;/usr/local/share/luajit-2.1/?.lua;/usr/local/share/lua/5.1/?.lua;"          \
-  "/usr/local/share/lua/5.1/?/init.lua"
+  "./?.lua;/usr/local/share/lua/5.1/?.lua;/usr/local/share/lua/5.1/?/init.lua;"        \
+  "/usr/local/lib/lua/5.1/?.lua;/usr/local/lib/lua/5.1/?/init.lua"
 #define PACKAGE_CPATH                                                                  \
   "./?.so;/usr/local/lib/lua/5.1/?.so;/usr/local/lib/lua/5.1/loadall.so"
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Set `_VERSION`, use Lua 5.1's default `package.path`, and bring the host provider to any project.
 - Calls with up to three arguments no longer build an argument list.
 - `string.byte`, `sub`, `find` and `match` run directly, without an argument list.
 - Table reads and writes, field lookups and array access are faster.

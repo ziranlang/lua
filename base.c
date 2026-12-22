@@ -681,7 +681,7 @@ static zx_value base_xpcall(zx_value context, zx_value arguments) {
  * never restores a function the program deleted. */
 static zx_value base_installed;
 
-/* install(environment, name, function): binds one base function into the
+/* install(environment, name, function): binds one base global into the
  * state's globals with a raw store, as the standard library open does
  * before any program code runs. Each function is its own export, so an
  * image keeps only the functions its chunks name; print and pairs also
@@ -701,7 +701,9 @@ static zx_value base_install(zx_value context, zx_value arguments) {
   zxv_table_set(base_installed, key, zxv_boolean(1));
   char text[16];
   copy_chars(name, text, sizeof text);
-  zxv_table_set(library_shared_names(), function, zxv_string(text));
+  if (is_kind(function, T_FUNCTION)) {
+    zxv_table_set(library_shared_names(), function, zxv_string(text));
+  }
   if (!strcmp(text, "tostring")) {
     base_tostring_function = function;
   } else if (!strcmp(text, "next")) {
@@ -728,6 +730,7 @@ static zx_value base_globals_entry(zx_value context, zx_value arguments) {
 static void zx_module_init(void) {
   zxv_export("globals", zxv_bind(base_globals_entry, undefined()));
   zxv_export("install", zxv_bind(base_install, undefined()));
+  zxv_export("_VERSION", library_text("Lua 5.1"));
   zxv_export("assert", zxv_bind(base_assert, undefined()));
   zxv_export("collectgarbage", zxv_bind(base_collectgarbage, undefined()));
   zxv_export("error", zxv_bind(base_error, undefined()));
