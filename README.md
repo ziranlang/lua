@@ -5,6 +5,10 @@ library entries. The Lua frontend imports these entries implicitly, so
 programs keep upstream Lua behavior while the engine stays language
 neutral.
 
+Short text conversions use one bounded cache in `state.c`, shared by library
+families. Reading that shared state lets the ordinary linker share the C99
+conversion helpers rather than retaining a cache and helper chain per family.
+
 `for_number` coerces a numeric for loop's start, limit and step like Lua
 `tonumber` and names the offending part when one is not a number.
 

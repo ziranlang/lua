@@ -363,10 +363,9 @@ static zx_value lua_text_bytes(zx_value value) {
 }
 
 /* Names and literals come back all the time, so the latest short text in each
- * place keeps its bytes. */
+ * place keeps its bytes. The shared cell lets every family reuse conversions
+ * and lets the linker share this helper instead of keeping per-unit state. */
 enum { LUA_SHORT_TEXT = 64, LUA_TEXTS = 64 };
-
-static zx_value lua_texts;
 
 static zx_value lua_as_bytes(zx_value value) {
   if ((int)zxv_value_type(value) != T_STRING || zxv_is_bytes(value)) {
@@ -376,11 +375,10 @@ static zx_value lua_as_bytes(zx_value value) {
   if (!(length > 0.0 && length <= LUA_SHORT_TEXT)) {
     return lua_text_bytes(value);
   }
-  if ((int)zxv_value_type(lua_texts) != T_ARRAY) {
-    lua_texts = zxv_array();
-    lua_store(lua_texts, LUA_TEXTS * 2 - 1, zxv_undefined());
+  zx_value texts = zx_import("./state.c", "texts");
+  if (zxv_length(texts) == 0.0) {
+    lua_store(texts, LUA_TEXTS * 2 - 1, zxv_undefined());
   }
-  zx_value texts = lua_texts;
   unsigned at = 2 * (((unsigned)length * 31u +
                       (unsigned)zxv_char_code(value, length - 1.0) * 17u +
                       (unsigned)zxv_char_code(value, 0.0)) &
