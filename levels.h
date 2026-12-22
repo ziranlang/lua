@@ -18,12 +18,13 @@ typedef struct {
   int lua;     /* 1 for Lua source, 0 for a library (C) function */
 } LuaLevel;
 
-static int level_lua_function(zx_value function) {
-  return lua_is_function(function);
-}
-
 static int level_library_function(zx_value function) {
   return is_kind(zxv_table_get(library_shared_names(), function), T_STRING);
+}
+
+/* A direct library function returns like a Lua function. */
+static int level_lua_function(zx_value function) {
+  return lua_is_function(function) && !level_library_function(function);
 }
 
 /* Whether a frame's function is a Lua level: a Lua function, or a library
@@ -123,7 +124,7 @@ static zx_value lua_where(double level) {
 /* The capture holding a Lua function's environment, as the frontend marks
  * it, or -1 for any other function. */
 static double lua_environment_capture(zx_value function) {
-  if (!lua_is_function(function)) {
+  if (!level_lua_function(function)) {
     return -1.0;
   }
   /* Every Lua function's last capture is its environment cell. */

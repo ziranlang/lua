@@ -9,6 +9,23 @@
 #include <string.h>
 #include <zx.h>
 #include "../math/random.h"
+
+/* Call sites --------------------------------------------------------------*/
+
+/* The latest call made through the call entries: its callee, the name text
+ * the call site gives it and whether it was a method call. A library
+ * function that raises an argument error reads it when it is that callee,
+ * so the message names and numbers the argument as luaL_argerror does for
+ * the call site. Tail calls record it too: Lua 5.1 keeps the calling frame
+ * for a C function, so `return math.floor("x")` names 'floor'. */
+static zx_value site_callee;
+static zx_value site_name;
+static int site_method;
+
+#define SITE(fn, name, method)                                                         \
+  (site_callee = (fn), site_name = (name), site_method = (method))
+#define LUA_TAIL_SITE(fn, name) SITE(fn, name, 0)
+
 #include "levels.h"
 
 /* Operation entries are adapter frames, not Lua stack levels. Their errors
@@ -114,21 +131,6 @@ static int sequence_of(zx_value value, double *length) {
   *length = zxv_as_number(count);
   return 1;
 }
-
-/* Call sites --------------------------------------------------------------*/
-
-/* The latest call made through the call entries: its callee, the name text
- * the call site gives it and whether it was a method call. A library
- * function that raises an argument error reads it when it is that callee,
- * so the message names and numbers the argument as luaL_argerror does for
- * the call site. Tail calls record it too: Lua 5.1 keeps the calling frame
- * for a C function, so `return math.floor("x")` names 'floor'. */
-static zx_value site_callee;
-static zx_value site_name;
-static int site_method;
-
-#define SITE(fn, name, method)                                                         \
-  (site_callee = (fn), site_name = (name), site_method = (method))
 
 /* The name a site gives its callee: a method's own name, or the quoted part
  * of the frontend's "local 'round'" text. Nil when the site has none. */
@@ -292,7 +294,7 @@ static zx_value call_indirect(zx_value arguments, int keep, int tail) {
   }
   zx_value result;
   SITE(fn, list.total > 1 ? list_item(arguments, list.fixed, 1) : undefined(), 0);
-  if (tail && is_kind(fn, T_FUNCTION) && !lua_is_function(fn)) {
+  if (tail && is_kind(fn, T_FUNCTION) && !level_lua_function(fn)) {
     /* Lua keeps the caller's frame when the callee is a C function. */
     result = call(fn, items, count, 0);
     return result;
@@ -335,7 +337,7 @@ static zx_value call_entry(zx_value mode, zx_value arguments) {
     zx_value last = zxv_get(arguments, zxv_number(length - 1.0));
     if (is_kind(last, T_ARRAY) && zxv_is_pack(last)) {
       double extra = zxv_length(last);
-      if (!(extra >= 0.0 && extra <= 3.0)) {
+      if (!(extra >= 0.0 && extra <= 4.0)) {
         return call_indirect(arguments, keep, tail);
       }
       pack = last;
@@ -343,7 +345,7 @@ static zx_value call_entry(zx_value mode, zx_value arguments) {
       count = fixed + (unsigned)extra;
     }
   }
-  if (count > 3 ||
+  if (count > 4 ||
       (count && zxv_is_closure(fn) && zxv_parameter_type(fn, zxv_number(0)) >= 0.0)) {
     return call_indirect(arguments, keep, tail);
   }
@@ -373,7 +375,16 @@ static zx_value call_entry(zx_value mode, zx_value arguments) {
         if (is_kind(c, T_NULL)) {
           c = undefined();
         }
-        result = zxv_invoke(fn, a, b, c);
+        if (count == 3) {
+          result = zxv_invoke(fn, a, b, c);
+        } else {
+          zx_value d = fixed > 3 ? zxv_get(arguments, zxv_number(5))
+                                 : zxv_get(pack, zxv_number(3 - fixed));
+          if (is_kind(d, T_NULL)) {
+            d = undefined();
+          }
+          result = zxv_invoke(fn, a, b, c, d);
+        }
       }
     }
   }
@@ -409,7 +420,7 @@ static zx_value tail_entry(zx_value context, zx_value arguments) {
   zx_value fn = zxv_get(arguments, zxv_number(0.0));
   /* C functions keep the caller's frame, and an invalid named call is
    * reported while its caller still owns the source line. */
-  if (is_kind(fn, T_FUNCTION) && !zxv_is_closure(fn)) {
+  if (is_kind(fn, T_FUNCTION) && (!zxv_is_closure(fn) || level_library_function(fn))) {
     return call_entry(zxv_number(CALL_TAIL), arguments);
   }
   if (!is_kind(fn, T_FUNCTION)) {
@@ -422,10 +433,23 @@ static zx_value tail_entry(zx_value context, zx_value arguments) {
   return tail_body(arguments);
 }
 
+/* The result pack of every function that returns nothing. */
+static zx_value no_values;
+
 /* A Lua function's array result: follow tail requests, then apply the
  * caller's policy (0 first, 1 all). */
-static zx_value result_entry(zx_value policy, zx_value result) {
-  return array_result(result, (int)zxv_as_number(policy));
+static zx_value result_entry(zx_value code, zx_value result, zx_value name) {
+  unsigned value = (unsigned)zxv_as_number(code);
+  /* Most functions called as statements return nothing. */
+  if (zxv_same(result, no_values)) {
+    return value & 1u ? result : undefined();
+  }
+  if (zxv_length(result) == (double)LUA_TAIL_LENGTH) {
+    /* A direct library function can ask for its checked version, whose
+     * argument errors name this call. */
+    SITE(lua_slot(result, 1), name, (int)(value >> 1));
+  }
+  return array_result(result, (int)(value & 1u));
 }
 
 /* The array a variadic call entry receives: [head, name_text, arguments...]. */
@@ -479,9 +503,23 @@ static zx_value call_fixed(zx_value code, zx_value fn, zx_value name, zx_value a
  * reuses one array: the caller consumes it before anything else can run. */
 static zx_value tail_request;
 
+/* A list of the library function last met by a tail call. Generated code calls
+ * that one directly. It starts with a value that no call can name. */
+static zx_value tail_library;
+
 static zx_value tail_fixed(zx_value count, zx_value fn, zx_value name, zx_value a,
                            zx_value b, zx_value c) {
-  if (!lua_is_function(fn)) {
+  double total = zxv_as_number(count);
+  zx_value last = total == 1.0 ? a : total == 2.0 ? b : c;
+  if (is_kind(fn, T_FUNCTION) && !level_lua_function(fn)) {
+    if (lua_is_function(fn)) {
+      lua_store(tail_library, 0, fn);
+    }
+    /* Lua keeps the caller's frame when the callee is a C function. */
+    return call_fixed(zxv_number(CALL_ALL * 4.0 + total), fn, name, a, b, c);
+  }
+  if (!lua_is_function(fn) ||
+      (total > 0.0 && is_kind(last, T_ARRAY) && zxv_is_pack(last))) {
     return tail_entry(undefined(),
                       fixed_list(fn, name, a, b, c, (unsigned)zxv_as_number(count)));
   }
@@ -495,6 +533,7 @@ static zx_value tail_fixed(zx_value count, zx_value fn, zx_value name, zx_value 
   lua_store(tail_request, 3, a);
   lua_store(tail_request, 4, b);
   lua_store(tail_request, 5, c);
+  lua_store(tail_request, 6, name);
   return tail_request;
 }
 
@@ -506,7 +545,7 @@ static zx_value method_call(int policy, zx_value fn, zx_value name, zx_value *it
   int tail = policy == CALL_TAIL;
   SITE(fn, name, 1);
   zx_value result;
-  if (tail && is_kind(fn, T_FUNCTION) && !lua_is_function(fn)) {
+  if (tail && is_kind(fn, T_FUNCTION) && !level_lua_function(fn)) {
     result = call(fn, items, count, 1);
     return result;
   }
@@ -980,6 +1019,9 @@ static zx_value unary_entry(zx_value op_value, zx_value a);
 /* The length of a sequence that ends with its dense storage: the last dense
  * item is present and the hash part cannot hold the next index. */
 static zx_value length_entry(zx_value value) {
+  if (zxv_is_bytes(value)) {
+    return zxv_number(zxv_length(value));
+  }
   if (lua_is_table(value)) {
     zx_value dense = lua_slot(value, 1), keys = lua_slot(value, 2);
     double size = zxv_length(dense);
@@ -1142,6 +1184,28 @@ static int string_order(zx_value a, zx_value b) {
   return zxv_less_equal(a, b) ? -1 : 1;
 }
 
+/* Equality of text and bytes. An ASCII unit is the same byte, so the first
+ * difference decides; the conversion is only for units above ASCII. */
+static zx_value text_equals_bytes(zx_value text, zx_value bytes) {
+  unsigned length = (unsigned)zxv_length(text), size = (unsigned)zxv_length(bytes);
+  if (length <= 32) {
+    unsigned i = 0;
+    for (; i < length; i++) {
+      double unit = zxv_char_code(text, (double)i);
+      if (!(unit < 128.0)) {
+        break;
+      }
+      if (i >= size || unit != zxv_char_code(bytes, (double)i)) {
+        return zxv_boolean(0);
+      }
+    }
+    if (i == length) {
+      return zxv_boolean(length == size);
+    }
+  }
+  return zxv_boolean(!string_order(text, bytes));
+}
+
 static int equal_metamethod(zx_value a, zx_value b) {
   zx_value first_handler = metamethod(a, "__eq");
   zx_value second_handler = metamethod(b, "__eq");
@@ -1211,7 +1275,8 @@ static zx_value compare_entry(zx_value op_value, zx_value a, zx_value b) {
       equal = other == T_VOID || other == T_NULL;
     } else if (type == T_STRING && (int)zxv_value_type(b) == T_STRING &&
                zxv_is_bytes(a) != zxv_is_bytes(b)) {
-      equal = !string_order(a, b);
+      equal = zxv_truth(zxv_is_bytes(a) ? text_equals_bytes(b, a)
+                                        : text_equals_bytes(a, b));
     } else {
       equal = zxv_same(a, b);
       if (!equal && (type == T_ARRAY || type == T_TABLE || type == T_USERDATA)) {
@@ -1395,7 +1460,6 @@ static zx_value values_entry(zx_value context, zx_value arguments) {
 /* The fixed form of values: COUNT single values as a result pack, like
    call_fixed. A last value that is itself a pack expands as in values. */
 /* The results of every function that returns nothing. Packs are read only. */
-static zx_value no_values;
 
 static zx_value values_fixed(zx_value count_value, zx_value a, zx_value b, zx_value c) {
   unsigned count = (unsigned)zxv_as_number(count_value) & 3u;
@@ -1895,6 +1959,8 @@ static void zx_module_init(void) {
   zxv_export("method_fixed", zxv_callback(method_fixed));
   zxv_export("result", zxv_callback(result_entry));
   zxv_export("tail_fixed", zxv_callback(tail_fixed));
+  tail_library = zxv_list(no_values);
+  zxv_export("tail_library", tail_library);
   zxv_export("length", zxv_callback(length_entry));
   zxv_export("record", zxv_bind(record_entry, undefined()));
   zxv_export("method_found", zxv_callback(method_found));

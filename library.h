@@ -183,6 +183,20 @@ static zx_value library_function(const char *name,
   return bound;
 }
 
+/* Adds a library function that takes its arguments as parameters, so a call
+ * site can enter it like a Lua function. It handles only the common argument
+ * kinds. Every other call becomes a tail request for the checked function. */
+static zx_value library_direct(zx_value table, zx_value name, zx_value function,
+                               zx_value (*checked)(zx_value context,
+                                                   zx_value arguments)) {
+  zx_value names = library_shared_names();
+  zx_value bound = zxv_bind(checked, undefined());
+  zxv_table_set(names, bound, name);
+  zxv_table_set(names, function, name);
+  zxv_table_set(table, key_of(name), function);
+  return bound;
+}
+
 static zx_value library_table(const LuaLibraryEntry *entries, unsigned count) {
   zx_value table = zxv_table_new(zxv_number(0.0), zxv_number((double)count));
   for (unsigned i = 0; i < count; i++) {

@@ -402,12 +402,17 @@ static zx_value lua_sequence_length(zx_value value) {
 
 /* A tail request: brand, callee, argument count and up to three arguments.
  * A negative count means the fourth field holds the whole argument array. */
-enum { LUA_TAIL_BRAND = 1515736150, LUA_TAIL_LENGTH = 6 };
+enum { LUA_TAIL_BRAND = 1515736150, LUA_TAIL_LENGTH = 7 };
+
+/* The module entries record the name a tail call gave its callee. */
+#ifndef LUA_TAIL_SITE
+#define LUA_TAIL_SITE(fn, name) ((void)(name))
+#endif
 
 static zx_value lua_tail_request(zx_value function, zx_value arguments) {
   zx_value none = zxv_undefined();
   return zxv_list(zxv_number(LUA_TAIL_BRAND), function, zxv_number(-1.0), arguments,
-                  none, none);
+                  none, none, none);
 }
 
 /* Only the Lua frontend declares functions that return a result pack. */
@@ -423,11 +428,16 @@ static zx_value lua_finish_call(zx_value result) {
     zx_value fn = lua_slot(result, 1);
     double count = zxv_as_number(lua_slot(result, 2));
     zx_value a = lua_slot(result, 3), b = lua_slot(result, 4), c = lua_slot(result, 5);
+    zx_value name = lua_slot(result, 6);
     zx_value none = zxv_undefined();
+    lua_store(result, 6, none);
     lua_store(result, 1, none);
     lua_store(result, 3, none);
     lua_store(result, 4, none);
     lua_store(result, 5, none);
+    if ((int)zxv_value_type(name) == T_STRING) {
+      LUA_TAIL_SITE(fn, name);
+    }
     result = count < 0.0    ? zxv_invoke_values(fn, a)
              : count == 0.0 ? zxv_call0(fn)
              : count == 1.0 ? zxv_call1(fn, a)

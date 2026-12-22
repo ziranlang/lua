@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Calls with up to three arguments no longer build an argument list.
+- `string.byte`, `sub`, `find` and `match` run directly, without an argument list.
 - Table reads and writes, field lookups and array access are faster.
 - Add the base, `table`, `string`, `math`, `package` and `debug` libraries as separate parts.
 - Add `xpcall`, `getfenv`, `setfenv`, `collectgarbage` and `gcinfo`.
