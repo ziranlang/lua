@@ -74,13 +74,8 @@ static zx_value library_argument_error(unsigned index, const char *function,
 }
 
 /* The results of a function that returns nothing, shared with the call sites. */
-static zx_value library_nothing;
-
 static zx_value library_none(void) {
-  if (!is_kind(library_nothing, T_ARRAY)) {
-    library_nothing = zx_import("./lua.c", "no_values");
-  }
-  return library_nothing;
+  return zx_import("./lua.c", "no_values");
 }
 
 /* Collections of other languages -------------------------------------------*/

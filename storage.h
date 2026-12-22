@@ -441,12 +441,8 @@ static zx_value lua_sequence_length(zx_value value) {
     return zxv_number(zxv_length(value));
   }
   if (type == T_USERDATA) {
-    zx_value name = zxv_userdata_class(value);
-    char *text = zxv_utf8(name);
     /* Every view over binary storage shares this class, whatever its elements. */
-    int numeric = !strcmp(text, "TypedArray");
-    free(text);
-    if (numeric) {
+    if (zxv_same(zxv_userdata_class(value), zxv_string("TypedArray"))) {
       return zxv_number(zxv_length(value));
     }
   }

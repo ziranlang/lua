@@ -62,9 +62,7 @@ static int is_promise(zx_value value) {
   if (type_of(value) != T_USERDATA) {
     return 0;
   }
-  char class_name[8];
-  copy_chars(zxv_userdata_class(value), class_name, sizeof class_name);
-  return strcmp(class_name, "Promise") == 0;
+  return zxv_same(zxv_userdata_class(value), zxv_string("Promise"));
 }
 
 static zx_value index_value(zx_value object, zx_value key);

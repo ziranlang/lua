@@ -5,6 +5,8 @@ library entries. The Lua frontend imports these entries implicitly, so
 programs keep upstream Lua behavior while the engine stays language
 neutral.
 
+Library families read the shared empty result pack directly from `lua.c`.
+Typed-array and Promise class checks compare class values without C string copies.
 Short text conversions use one bounded cache in `state.c`, shared by library
 families. Reading that shared state lets the ordinary linker share the C99
 conversion helpers rather than retaining a cache and helper chain per family.
