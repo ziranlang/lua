@@ -922,8 +922,9 @@ static zx_value cached_set;
 static char cached_class[SHORT_TEXT];
 static unsigned char membership[256];
 
-static zx_value find_set(zx_value key, const char *p, unsigned width, const char *s,
-                         unsigned start, unsigned length, int find) {
+/* The first byte from START in the class, or LENGTH. */
+static unsigned seek_set(zx_value key, const char *p, unsigned width, const char *s,
+                         unsigned start, unsigned length) {
   if (!zxv_same(cached_set, key)) {
     memset(membership, 0, sizeof membership);
     memcpy(cached_class, p, width);
@@ -935,10 +936,15 @@ static zx_value find_set(zx_value key, const char *p, unsigned width, const char
       membership[byte] = zxp_match_set(byte, p, p + width - 1) ? 2 : 1;
     }
     if (membership[byte] == 2) {
-      return find ? find_positions((double)i, 1.0) : zxv_bytes_from(s + i, 1);
+      return i;
     }
   }
-  return undefined();
+  return length;
+}
+
+/* Whether the pattern is one short bracket class and nothing else. */
+static int single_set(ZxTextPattern *m, const char *p, unsigned length) {
+  return *p == '[' && length <= SHORT_TEXT && zxp_class_end(m, p) == m->pattern_end;
 }
 
 /* The first match in SUBJECT from INIT, both strings as bytes. */
@@ -968,12 +974,13 @@ static zx_value search(zx_value subject, zx_value pattern_value, double init, in
   m.source_start = s;
   m.source_end = s + length;
   m.pattern_end = p + pattern_length;
-  if (*p == '[' && pattern_length <= SHORT_TEXT &&
-      zxp_class_end(&m, p) == m.pattern_end) {
-    zx_value result =
-        find_set(pattern_value, p, pattern_length, s, start, length, find);
+  if (single_set(&m, p, pattern_length)) {
+    unsigned at = seek_set(pattern_value, p, pattern_length, s, start, length);
     free(p);
-    return result;
+    if (at == length) {
+      return undefined();
+    }
+    return find ? find_positions((double)at, 1.0) : zxv_bytes_from(s + at, 1);
   }
   const char *pattern = p;
   int anchor = *pattern == '^' && pattern_length;
@@ -1047,7 +1054,8 @@ static zx_value string_find(zx_value subject, zx_value pattern, zx_value init,
       if (is_kind(plain, T_VOID) && zxv_same(cached_set, pattern)) {
         unsigned length;
         const char *s = string_view(subject, &length);
-        return find_set(pattern, cached_class, (unsigned)width, s, from, length, 1);
+        unsigned at = seek_set(pattern, cached_class, (unsigned)width, s, from, length);
+        return at == length ? undefined() : find_positions((double)at, 1.0);
       }
       if (is_kind(plain, T_VOID)) {
         return search(subject, pattern, start, 0, 1);
@@ -1185,8 +1193,22 @@ static zx_value string_gsub(zx_value context, zx_value arguments) {
   Buffer out = {0};
   const char *cursor = s;
   long long count = 0;
+  int set = single_set(&m, p, pattern_length);
   while (count < limit) {
-    const char *end = pattern_match(&m, cursor, pattern, NULL);
+    const char *end;
+    if (set) {
+      unsigned from = (unsigned)(cursor - s);
+      unsigned at = seek_set(pattern_value, p, pattern_length, s, from, length);
+      buffer_add(&out, cursor, at - from);
+      cursor = s + at;
+      if (at == length) {
+        break;
+      }
+      m.level = 0;
+      end = cursor + 1;
+    } else {
+      end = pattern_match(&m, cursor, pattern, NULL);
+    }
     if (end) {
       count++;
       if (text) {

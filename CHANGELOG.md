@@ -6,6 +6,7 @@
 - Link individual string and table functions and share numeric parsing, formatting, text conversion, argument errors, error positions and library metadata helpers; unused formatting, pattern replacement and sorting stay out of images.
 - `require("ziran/lua/json").decode(text, null)` reads JSON into Lua tables in one C loop.
 - Other languages loop over a table's sequence, spread it and call list methods on it.
+- `string.gsub` with a single bracket class skips straight to the next match.
 - Most library calls, method calls and field reads take far fewer steps.
 - `table.sort`, `table.concat` and number-to-text conversion are faster.
 - A program can load its own Lua files by name with `chunk_add` and `chunk_new`.
