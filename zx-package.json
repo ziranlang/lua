@@ -19,6 +19,10 @@
       "source": "bit.c",
       "kind": "library"
     },
+    "json": {
+      "source": "json.c",
+      "kind": "library"
+    },
     "io": {
       "source": "io.c",
       "kind": "library"

@@ -27,6 +27,13 @@ and number arguments as `luaL_argerror` does: `bad argument #1 to 'round'`
 for a local alias of `math.floor`, `bad argument #1 to 'seek'` for
 `f:seek("middle")` and `calling 'abs' on bad self` for `t:abs()`.
 
+## JSON
+
+`require("ziran/lua/json").decode(text, null)` reads a JSON document into Lua
+tables. JSON null becomes the value passed as `null`, so it keeps its key or
+position. It follows RFC 8259, allows 64 nested levels and reports the failing
+byte. Lua has no built-in JSON, so LÖVE programs need their own decoder.
+
 ## Math
 
 The `math` family runs over libm and the shared `ziran/math` random core.
