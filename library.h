@@ -45,7 +45,8 @@ static zx_value library_caught(zx_value error) {
     return error;
   }
   copy_chars(message, text, sizeof text);
-  if (strcmp(text, "stack overflow (function call depth exceeded)")) {
+  if (strcmp(text, "stack overflow (function call depth exceeded)") &&
+      strcmp(text, "stack overflow (C frames exceed the shadow stack)")) {
     return error;
   }
   /* The first frame is a line of the form "    at name (file:line)". */
