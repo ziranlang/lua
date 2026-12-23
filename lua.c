@@ -447,7 +447,7 @@ static zx_value call_foreign(zx_value fn, zx_value *items, unsigned count,
         if (is_kind(items[i], T_STRING) && zxv_is_bytes(items[i])) {
           free(items);
           char digits[40];
-          format_number((double)i + 1.0, digits);
+          format_unsigned((uint32_t)i + 1u, digits);
           return operation_error("argument #", digits, " is not valid UTF-8 text", "");
         }
       } else if (is_kind(items[i], T_TABLE)) {

@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <zx.h>
+#include "integer_format.h"
 
 /* ZxValue type numbers, shared by every runner. */
 enum {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Source-line and argument labels use integer formatting, keeping floating-point formatting out of images that do not need it.
 - Methods of lists and byte views of other languages take a colon, as in `bytes:subarray(1)`; with a dot the error says so.
 - `pcall` and coroutines return the error of a call that is too deep as text with its position.
 - Link individual string and table functions and share numeric parsing, number and string argument checks, formatting, text conversion and its cache, argument type classification and error formatting, empty results, error positions and library metadata helpers; unused formatting, pattern replacement and sorting stay out of images.

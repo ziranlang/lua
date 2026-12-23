@@ -19,6 +19,8 @@ Expected types travel as text values, so numeric argument checks share one
 body across library families rather than embedding separate C string pointers.
 The string, OS and I/O families also share their string argument check,
 preserving byte strings and formatting numbers with Lua's precision.
+Diagnostic line and argument counts use an unsigned decimal writer. Programs
+that only need these integer labels do not retain Lua's floating-point formatter.
 
 `for_number` coerces a numeric for loop's start, limit and step like Lua
 `tonumber` and names the offending part when one is not a number.

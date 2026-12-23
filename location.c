@@ -13,7 +13,7 @@ static zx_value lua_location(zx_value at_level) {
   char source[64], digits[40], text[112];
   level_short_source(zxv_get(zxv_function_info(found.function), zxv_number(0.0)),
                      source);
-  format_number(found.line, digits);
+  format_unsigned((uint32_t)found.line, digits);
   unsigned at = library_write(text, 0, sizeof text, source);
   at = library_write(text, at, sizeof text, ":");
   at = library_write(text, at, sizeof text, digits);

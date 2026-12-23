@@ -35,16 +35,9 @@ static void argument_text(char *text, unsigned capacity, unsigned index,
   } else {
     unsigned number = method ? index : index + 1;
     char digits[16];
-    unsigned count = 0;
-    do {
-      digits[count++] = (char)('0' + (int)(number % 10));
-      number /= 10;
-    } while (number && count < sizeof digits);
+    format_unsigned(number, digits);
     at = text_append(text, 0, capacity, "bad argument #");
-    while (count && at < capacity - 1) {
-      text[at++] = digits[--count];
-    }
-    text[at] = 0;
+    at = text_append(text, at, capacity, digits);
     at = text_append(text, at, capacity, " to '");
     at = text_append(text, at, capacity, name);
     at = text_append(text, at, capacity, "' (");
