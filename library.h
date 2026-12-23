@@ -132,10 +132,10 @@ static zx_value library_foreign_copy(zx_value object) {
  * "no value"; an explicit nil is "nil". A collection of another language is
  * named as such where a Lua table is required. */
 static zx_value library_type_error(zx_value arguments, List list, unsigned index,
-                                   const char *function, const char *expected) {
+                                   const char *function, zx_value expected) {
   return zxv_call(zx_import("./text.c", "type_error"),
                   zxv_list(arguments, zxv_number(list), zxv_number(index),
-                           zxv_string(function), zxv_string(expected)));
+                           zxv_string(function), expected));
 }
 
 /* A number, or a string that converts to one. */
@@ -149,7 +149,7 @@ static double library_check_number(zx_value arguments, List list, unsigned index
   if (is_kind(value, T_STRING) && lua_string_number(value, &number)) {
     return number;
   }
-  library_type_error(arguments, list, index, function, "number");
+  library_type_error(arguments, list, index, function, zxv_string("number"));
   return 0.0;
 }
 

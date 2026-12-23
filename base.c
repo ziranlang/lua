@@ -125,7 +125,7 @@ static zx_value tonumber_checked(zx_value context, zx_value arguments) {
     format_number(zxv_as_number(value), digits);
     text = library_text(digits);
   } else if (!is_kind(value, T_STRING)) {
-    return library_type_error(arguments, list, 0, "tonumber", "string");
+    return library_type_error(arguments, list, 0, "tonumber", zxv_string("string"));
   }
   if (base < 2 || base > 36) {
     return library_argument_error(1, "tonumber", "base out of range");
@@ -175,7 +175,7 @@ static zx_value base_table(zx_value arguments, List list, unsigned index,
                            const char *function) {
   zx_value value = library_argument(arguments, list, index);
   if (!is_kind(value, T_TABLE)) {
-    return library_type_error(arguments, list, index, function, "table");
+    return library_type_error(arguments, list, index, function, zxv_string("table"));
   }
   return value;
 }
@@ -184,7 +184,7 @@ static zx_value base_table(zx_value arguments, List list, unsigned index,
 static zx_value base_collection(zx_value arguments, List list, const char *function) {
   zx_value value = library_argument(arguments, list, 0);
   if (!is_kind(value, T_TABLE) && !library_foreign(value)) {
-    return library_type_error(arguments, list, 0, function, "table");
+    return library_type_error(arguments, list, 0, function, zxv_string("table"));
   }
   return value;
 }
@@ -580,7 +580,8 @@ static zx_value base_collectgarbage(zx_value context, zx_value arguments) {
   char name[16] = "collect";
   if (!base_nil(option)) {
     if (!is_kind(option, T_STRING)) {
-      return library_type_error(arguments, list, 0, "collectgarbage", "string");
+      return library_type_error(arguments, list, 0, "collectgarbage",
+                                zxv_string("string"));
     }
     copy_chars(option, name, sizeof name);
   }
@@ -660,7 +661,7 @@ static zx_value unpack_checked(zx_value context, zx_value arguments) {
   zx_value table = base_collection(arguments, list, "unpack");
   int kind = is_kind(table, T_TABLE) ? FOREIGN_NONE : library_foreign(table);
   if (kind == FOREIGN_RECORD) {
-    return library_type_error(arguments, list, 0, "unpack", "table");
+    return library_type_error(arguments, list, 0, "unpack", zxv_string("table"));
   }
   long long first = base_nil(library_argument(arguments, list, 1))
                         ? 1
@@ -905,7 +906,7 @@ static zx_value base_xpcall(zx_value context, zx_value arguments) {
   zx_value function = base_any(arguments, list, 0, "xpcall");
   zx_value handler = library_argument(arguments, list, 1);
   if (!is_kind(handler, T_FUNCTION)) {
-    return library_type_error(arguments, list, 1, "xpcall", "function");
+    return library_type_error(arguments, list, 1, "xpcall", zxv_string("function"));
   }
   zx_value *items = malloc(list_total(list) * sizeof *items);
   if (!items) {

@@ -50,7 +50,7 @@ static zx_value io_string(zx_value arguments, List list, unsigned index,
     format_number(zxv_as_number(value), digits);
     return library_text(digits);
   }
-  library_type_error(arguments, list, index, function, "string");
+  library_type_error(arguments, list, index, function, zxv_string("string"));
   return undefined();
 }
 
@@ -59,7 +59,7 @@ static zx_value io_optional_string(zx_value arguments, List list, unsigned index
   if (library_is_nil(library_argument(arguments, list, index))) {
     if (!fallback) {
       /* No default: luaL_checkstring's error for a missing string. */
-      return library_type_error(arguments, list, index, function, "string");
+      return library_type_error(arguments, list, index, function, zxv_string("string"));
     }
     return library_text(fallback);
   }
@@ -72,7 +72,7 @@ static zx_value io_check_file(zx_value arguments, List list, unsigned index,
   zx_value file = library_argument(arguments, list, index);
   zx_value info = io_info(file);
   if (is_nothing(info) || !zxv_same(zxv_value_meta(file), zxv_value_meta(io_output))) {
-    library_type_error(arguments, list, index, function, "FILE*");
+    library_type_error(arguments, list, index, function, zxv_string("FILE*"));
   }
   if (!io_is_open(info)) {
     fail("attempt to use a closed file", "", "", "");
@@ -205,7 +205,7 @@ static zx_value io_write_values(zx_value file, zx_value arguments, List list,
     } else if (is_kind(value, T_STRING)) {
       bytes = zxv_as_bytes(value);
     } else {
-      return library_type_error(arguments, list, i, "write", "string");
+      return library_type_error(arguments, list, i, "write", zxv_string("string"));
     }
     zx_value result = zxv_call2(io_write_native, file, bytes);
     if (io_failed(result)) {

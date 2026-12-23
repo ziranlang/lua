@@ -26,7 +26,7 @@ static zx_value os_string(zx_value arguments, List list, unsigned index,
     format_number(zxv_as_number(value), digits);
     return library_text(digits);
   }
-  library_type_error(arguments, list, index, function, "string");
+  library_type_error(arguments, list, index, function, zxv_string("string"));
   return undefined();
 }
 
@@ -566,7 +566,7 @@ static zx_value os_time(zx_value context, zx_value arguments) {
     return zxv_number(os_now());
   }
   if (!is_kind(table, T_TABLE) && library_foreign(table) != FOREIGN_RECORD) {
-    return library_type_error(arguments, list, 0, "time", "table");
+    return library_type_error(arguments, list, 0, "time", zxv_string("table"));
   }
   double second, minute, hour, day, month, year;
   os_field(table, "sec", 0, &second);

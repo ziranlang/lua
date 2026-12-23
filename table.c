@@ -27,7 +27,7 @@ static zx_value table_argument(zx_value arguments, List list, unsigned index,
                                const char *function) {
   zx_value value = library_argument(arguments, list, index);
   if (!is_kind(value, T_TABLE)) {
-    return library_type_error(arguments, list, index, function, "table");
+    return library_type_error(arguments, list, index, function, zxv_string("table"));
   }
   return value;
 }
@@ -86,7 +86,7 @@ static zx_value table_call2(zx_value function, zx_value a, zx_value b) {
 static zx_value foreign_insert(zx_value arguments, List list) {
   zx_value items = library_argument(arguments, list, 0);
   if (library_foreign(items) != FOREIGN_LIST) {
-    return library_type_error(arguments, list, 0, "insert", "table");
+    return library_type_error(arguments, list, 0, "insert", zxv_string("table"));
   }
   double position = zxv_length(items) + 1.0;
   if (list_total(list) != 2 && list_total(list) != 3) {
@@ -109,7 +109,7 @@ static zx_value foreign_insert(zx_value arguments, List list) {
 static zx_value foreign_remove(zx_value arguments, List list) {
   zx_value items = library_argument(arguments, list, 0);
   if (library_foreign(items) != FOREIGN_LIST) {
-    return library_type_error(arguments, list, 0, "remove", "table");
+    return library_type_error(arguments, list, 0, "remove", zxv_string("table"));
   }
   long long end = (long long)zxv_length(items);
   long long position = table_optional(arguments, list, 1, end, "remove");
@@ -282,7 +282,7 @@ static zx_value concat_checked(zx_value context, zx_value arguments) {
   if (library_is_nil(separator)) {
     separator = undefined();
   } else if (!is_kind(separator, T_STRING) && !is_kind(separator, T_NUMBER)) {
-    return library_type_error(arguments, list, 1, "concat", "string");
+    return library_type_error(arguments, list, 1, "concat", zxv_string("string"));
   } else {
     separator = concat_text(separator);
   }
@@ -525,7 +525,7 @@ static zx_value sort_checked(zx_value context, zx_value arguments) {
   }
   zx_value compare = library_argument(arguments, list, 1);
   if (!library_is_nil(compare) && !is_kind(compare, T_FUNCTION)) {
-    return library_type_error(arguments, list, 1, "sort", "function");
+    return library_type_error(arguments, list, 1, "sort", zxv_string("function"));
   }
   if (!copied) {
     sort_table(table, (long)zxv_table_length(table), compare);
@@ -583,7 +583,7 @@ static zx_value table_foreach(zx_value context, zx_value arguments) {
   }
   zx_value function = library_argument(arguments, list, 1);
   if (!is_kind(function, T_FUNCTION)) {
-    return library_type_error(arguments, list, 1, "foreach", "function");
+    return library_type_error(arguments, list, 1, "foreach", zxv_string("function"));
   }
   if (foreign) {
     zx_value keys = library_foreign_keys(table);
@@ -618,7 +618,7 @@ static zx_value table_foreachi(zx_value context, zx_value arguments) {
   double count = table_size(arguments, list, table);
   zx_value function = library_argument(arguments, list, 1);
   if (!is_kind(function, T_FUNCTION)) {
-    return library_type_error(arguments, list, 1, "foreachi", "function");
+    return library_type_error(arguments, list, 1, "foreachi", zxv_string("function"));
   }
   for (double i = 1; i <= count; i++) {
     zx_value result = table_call2(function, zxv_number(i), table_item(table, i));

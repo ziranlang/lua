@@ -32,7 +32,7 @@ static zx_value string_argument(zx_value arguments, List list, unsigned index,
     format_number(zxv_as_number(value), text);
     return library_text(text);
   }
-  return library_type_error(arguments, list, index, function, "string");
+  return library_type_error(arguments, list, index, function, zxv_string("string"));
 }
 
 /* luaL_checkinteger: truncated toward zero and saturated near 2^63. */

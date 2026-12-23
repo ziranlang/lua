@@ -85,7 +85,7 @@ static zx_value coroutine_create(zx_value context, zx_value arguments) {
   List list = list_of(arguments);
   zx_value function = library_argument(arguments, list, 0);
   if (!is_kind(function, T_FUNCTION)) {
-    return library_type_error(arguments, list, 0, "create", "function");
+    return library_type_error(arguments, list, 0, "create", zxv_string("function"));
   }
   return zxv_fiber_new(zxv_bind(coroutine_body, function));
 }
@@ -188,7 +188,7 @@ static zx_value coroutine_wrap(zx_value context, zx_value arguments) {
   List list = list_of(arguments);
   zx_value function = library_argument(arguments, list, 0);
   if (!is_kind(function, T_FUNCTION)) {
-    return library_type_error(arguments, list, 0, "wrap", "function");
+    return library_type_error(arguments, list, 0, "wrap", zxv_string("function"));
   }
   zx_value co = zxv_fiber_new(zxv_bind(coroutine_body, function));
   /* A library function, so it counts as a C level as in LuaJIT. */

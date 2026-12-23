@@ -51,7 +51,7 @@ static char *debug_bytes(zx_value arguments, List list, unsigned index,
     return copy;
   }
   if (!is_kind(value, T_STRING)) {
-    library_type_error(arguments, list, index, function, "string");
+    library_type_error(arguments, list, index, function, zxv_string("string"));
   }
   char *bytes = zxv_utf8(value);
   if (!bytes) {
@@ -301,7 +301,7 @@ static zx_value debug_upvalue(zx_value arguments, int set) {
   List list = list_of(arguments);
   zx_value function = library_argument(arguments, list, 0);
   if (!is_kind(function, T_FUNCTION)) {
-    return library_type_error(arguments, list, 0, name, "function");
+    return library_type_error(arguments, list, 0, name, zxv_string("function"));
   }
   double index = debug_integer(arguments, list, 1, name);
   if (set && list_total(list) < 3) {
@@ -365,7 +365,7 @@ static zx_value debug_setfenv(zx_value context, zx_value arguments) {
   List list = list_of(arguments);
   zx_value environment = library_argument(arguments, list, 1);
   if (!is_kind(environment, T_TABLE)) {
-    return library_type_error(arguments, list, 1, "setfenv", "table");
+    return library_type_error(arguments, list, 1, "setfenv", zxv_string("table"));
   }
   zx_value target = library_argument(arguments, list, 0);
   if (lua_set_environment(target, environment)) {

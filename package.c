@@ -138,7 +138,7 @@ static char *package_check(zx_value arguments, List list, unsigned index,
                            const char *function) {
   zx_value value = library_argument(arguments, list, index);
   if (!is_kind(value, T_STRING) && !is_kind(value, T_NUMBER)) {
-    library_type_error(arguments, list, index, function, "string");
+    library_type_error(arguments, list, index, function, zxv_string("string"));
   }
   return package_bytes(value);
 }
@@ -522,7 +522,7 @@ static zx_value package_seeall(zx_value context, zx_value arguments) {
   List list = list_of(arguments);
   zx_value module = library_argument(arguments, list, 0);
   if (!is_kind(module, T_TABLE)) {
-    return library_type_error(arguments, list, 0, "seeall", "table");
+    return library_type_error(arguments, list, 0, "seeall", zxv_string("table"));
   }
   zx_value metatable = zxv_table_meta(module);
   if (!is_kind(metatable, T_TABLE)) {
