@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Internal text and call-site metadata helpers use direct calls without unused tail-result handling.
 - Source-line and argument labels use integer formatting, keeping floating-point formatting out of images that do not need it.
 - Methods of lists and byte views of other languages take a colon, as in `bytes:subarray(1)`; with a dot the error says so.
 - `pcall` and coroutines return the error of a call that is too deep as text with its position.

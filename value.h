@@ -80,7 +80,8 @@ static unsigned copy_chars(zx_value text, char *out, unsigned capacity) {
 /* Lua type names for error text. The caller supplies the buffer used for
  * userdata class names, because one message can name two values. */
 static const char *type_name(zx_value value, char *buffer) {
-  zx_value name = zxv_call1(zx_import("./state.c", "type_name"), value);
+  /* The internal classifier returns text, never a Lua tail request. */
+  zx_value name = zxv_invoke(zx_import("./state.c", "type_name"), value);
   copy_chars(name, buffer, 64);
   return buffer;
 }
@@ -88,7 +89,7 @@ static const char *type_name(zx_value value, char *buffer) {
 /* Lua's number formatting is linked once across all library families. */
 static unsigned format_number(double number, char *out) {
   zx_value text =
-      zxv_call1(zx_import("./number_format.c", "format"), zxv_number(number));
+      zxv_invoke(zx_import("./number_format.c", "format"), zxv_number(number));
   return copy_chars(text, out, 40);
 }
 
