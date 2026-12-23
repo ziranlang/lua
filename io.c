@@ -38,22 +38,6 @@ static int io_is_open(zx_value info) {
   return zxv_truth(zxv_get(info, zxv_number(0.0)));
 }
 
-/* luaL_checkstring: strings and numbers (in their %.14g text) as bytes. */
-static zx_value io_string(zx_value arguments, List list, unsigned index,
-                          const char *function) {
-  zx_value value = library_argument(arguments, list, index);
-  if (is_kind(value, T_STRING)) {
-    return zxv_as_bytes(value);
-  }
-  if (is_kind(value, T_NUMBER)) {
-    char digits[40];
-    format_number(zxv_as_number(value), digits);
-    return library_text(digits);
-  }
-  library_type_error(arguments, list, index, function, zxv_string("string"));
-  return undefined();
-}
-
 static zx_value io_optional_string(zx_value arguments, List list, unsigned index,
                                    const char *fallback, const char *function) {
   if (library_is_nil(library_argument(arguments, list, index))) {
@@ -63,7 +47,7 @@ static zx_value io_optional_string(zx_value arguments, List list, unsigned index
     }
     return library_text(fallback);
   }
-  return io_string(arguments, list, index, function);
+  return library_check_string(arguments, list, index, function);
 }
 
 /* luaL_checkudata(L, 1, "FILE*"), then the closed-file check. */
@@ -402,7 +386,7 @@ static zx_value io_select(zx_value arguments, int output) {
   if (!library_is_nil(value)) {
     zx_value file;
     if (is_kind(value, T_STRING) || is_kind(value, T_NUMBER)) {
-      zx_value name = io_string(arguments, list, 0, function);
+      zx_value name = library_check_string(arguments, list, 0, function);
       zx_value stream =
           zxv_call2(io_open_native, name, library_text(output ? "w" : "r"));
       if (io_failed(stream)) {
@@ -441,7 +425,7 @@ static zx_value io_lines_function(zx_value context, zx_value arguments) {
   if (library_is_nil(library_argument(arguments, list, 0))) {
     return io_lines_of(io_default(0), 0);
   }
-  zx_value name = io_string(arguments, list, 0, "lines");
+  zx_value name = library_check_string(arguments, list, 0, "lines");
   zx_value stream = zxv_call2(io_open_native, name, library_text("r"));
   if (io_failed(stream)) {
     zx_value message = zxv_concat(zxv_concat(name, library_text(": ")),
@@ -456,7 +440,7 @@ static zx_value io_lines_function(zx_value context, zx_value arguments) {
 static zx_value io_open_function(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value name = io_string(arguments, list, 0, "open");
+  zx_value name = library_check_string(arguments, list, 0, "open");
   zx_value mode = io_optional_string(arguments, list, 1, "r", "open");
   return io_open_file(name, mode);
 }
@@ -464,7 +448,7 @@ static zx_value io_open_function(zx_value context, zx_value arguments) {
 static zx_value io_popen_function(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value command = io_string(arguments, list, 0, "popen");
+  zx_value command = library_check_string(arguments, list, 0, "popen");
   zx_value mode = io_optional_string(arguments, list, 1, "r", "popen");
   zx_value stream = zxv_call2(io_popen_native, command, mode);
   return io_failed(stream) ? io_failure(command, stream) : io_new_file(stream);

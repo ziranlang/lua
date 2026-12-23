@@ -14,22 +14,6 @@
 
 /* Arguments ---------------------------------------------------------------*/
 
-/* luaL_checkstring: a string, or a number in its %.14g text, as bytes. */
-static zx_value os_string(zx_value arguments, List list, unsigned index,
-                          const char *function) {
-  zx_value value = library_argument(arguments, list, index);
-  if (is_kind(value, T_STRING)) {
-    return zxv_as_bytes(value);
-  }
-  if (is_kind(value, T_NUMBER)) {
-    char digits[40];
-    format_number(zxv_as_number(value), digits);
-    return library_text(digits);
-  }
-  library_type_error(arguments, list, index, function, zxv_string("string"));
-  return undefined();
-}
-
 /* Like library_check_number with a default for a missing or nil value. */
 static double os_optional_number(zx_value arguments, List list, unsigned index,
                                  double fallback, const char *function) {
@@ -470,7 +454,7 @@ static zx_value os_date(zx_value context, zx_value arguments) {
   List list = list_of(arguments);
   zx_value format = library_is_nil(library_argument(arguments, list, 0))
                         ? library_text("%c")
-                        : os_string(arguments, list, 0, "date");
+                        : library_check_string(arguments, list, 0, "date");
   double seconds =
       library_is_nil(library_argument(arguments, list, 1))
           ? os_now()
@@ -598,7 +582,7 @@ static zx_value os_difftime(zx_value context, zx_value arguments) {
 static zx_value os_getenv(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value name = os_string(arguments, list, 0, "getenv");
+  zx_value name = library_check_string(arguments, list, 0, "getenv");
   return zxv_call1(zxv_native("host.getenv"), name);
 }
 
@@ -607,7 +591,7 @@ static zx_value os_execute(zx_value context, zx_value arguments) {
   List list = list_of(arguments);
   zx_value command = library_is_nil(library_argument(arguments, list, 0))
                          ? zxv_null()
-                         : os_string(arguments, list, 0, "execute");
+                         : library_check_string(arguments, list, 0, "execute");
   return zxv_call1(zxv_native("host.system"), command);
 }
 
@@ -628,7 +612,7 @@ static zx_value os_exit(zx_value context, zx_value arguments) {
 static zx_value os_remove(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value name = os_string(arguments, list, 0, "remove");
+  zx_value name = library_check_string(arguments, list, 0, "remove");
   zx_value result = zxv_call1(zxv_native("host.remove"), name);
   return os_failed(result) ? os_file_failure(name, result) : zxv_boolean(1);
 }
@@ -636,8 +620,8 @@ static zx_value os_remove(zx_value context, zx_value arguments) {
 static zx_value os_rename(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value from = os_string(arguments, list, 0, "rename");
-  zx_value to = os_string(arguments, list, 1, "rename");
+  zx_value from = library_check_string(arguments, list, 0, "rename");
+  zx_value to = library_check_string(arguments, list, 1, "rename");
   zx_value result = zxv_call2(zxv_native("host.rename"), from, to);
   return os_failed(result) ? os_file_failure(from, result) : zxv_boolean(1);
 }
@@ -660,10 +644,10 @@ static zx_value os_setlocale(zx_value context, zx_value arguments) {
   List list = list_of(arguments);
   zx_value locale = library_is_nil(library_argument(arguments, list, 0))
                         ? zxv_null()
-                        : os_string(arguments, list, 0, "setlocale");
+                        : library_check_string(arguments, list, 0, "setlocale");
   zx_value category = library_is_nil(library_argument(arguments, list, 1))
                           ? library_text("all")
-                          : os_string(arguments, list, 1, "setlocale");
+                          : library_check_string(arguments, list, 1, "setlocale");
   char name[64];
   copy_chars(category, name, sizeof name);
   int known = 0;

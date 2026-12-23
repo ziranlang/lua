@@ -4,7 +4,7 @@
 
 - Methods of lists and byte views of other languages take a colon, as in `bytes:subarray(1)`; with a dot the error says so.
 - `pcall` and coroutines return the error of a call that is too deep as text with its position.
-- Link individual string and table functions and share numeric parsing, argument checks, formatting, text conversion and its cache, argument type classification and error formatting, empty results, error positions and library metadata helpers; unused formatting, pattern replacement and sorting stay out of images.
+- Link individual string and table functions and share numeric parsing, number and string argument checks, formatting, text conversion and its cache, argument type classification and error formatting, empty results, error positions and library metadata helpers; unused formatting, pattern replacement and sorting stay out of images.
 - `require("ziran/lua/json").decode(text, null)` reads JSON into Lua tables in one C loop.
 - Other languages loop over a table's sequence, spread it and call list methods on it.
 - `string.gsub` with a single bracket class skips straight to the next match.

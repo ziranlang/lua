@@ -17,24 +17,6 @@
  * strings already have the required representation and never enter here. */
 enum { SHORT_TEXT = 64 };
 
-/* luaL_checklstring: a string as its bytes, or a number as its %.14g text. */
-static zx_value string_argument(zx_value arguments, List list, unsigned index,
-                                const char *function) {
-  zx_value value = library_argument(arguments, list, index);
-  if (is_kind(value, T_STRING)) {
-    if (zxv_is_bytes(value)) {
-      return value;
-    }
-    return zxv_as_bytes(value);
-  }
-  if (is_kind(value, T_NUMBER)) {
-    char text[40];
-    format_number(zxv_as_number(value), text);
-    return library_text(text);
-  }
-  return library_type_error(arguments, list, index, function, zxv_string("string"));
-}
-
 /* luaL_checkinteger: truncated toward zero and saturated near 2^63. */
 static long long string_integer(zx_value arguments, List list, unsigned index,
                                 const char *function) {
@@ -167,7 +149,7 @@ static zx_value buffer_string(Buffer *b) {
 static zx_value len_checked(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  return zxv_number(zxv_length(string_argument(arguments, list, 0, "len")));
+  return zxv_number(zxv_length(library_check_string(arguments, list, 0, "len")));
 }
 
 LIBRARY_DIRECT(direct_len, "len", len_checked)
@@ -181,7 +163,7 @@ static zx_value string_len(zx_value bytes) {
 static zx_value sub_range(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value bytes = string_argument(arguments, list, 0, "sub");
+  zx_value bytes = library_check_string(arguments, list, 0, "sub");
   long long length = (long long)zxv_length(bytes);
   long long start = string_integer(arguments, list, 1, "sub");
   long long end = string_optional(arguments, list, 2, -1, "sub");
@@ -214,7 +196,7 @@ static zx_value string_sub(zx_value bytes, zx_value first, zx_value last) {
 
 static zx_value string_case(zx_value arguments, int upper, const char *function) {
   List list = list_of(arguments);
-  zx_value bytes = string_argument(arguments, list, 0, function);
+  zx_value bytes = library_check_string(arguments, list, 0, function);
   unsigned length;
   char *data = string_copy(bytes, &length);
   for (unsigned i = 0; i < length; i++) {
@@ -244,11 +226,11 @@ static zx_value string_lower(zx_value context, zx_value arguments) {
 static zx_value string_rep(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value bytes = string_argument(arguments, list, 0, "rep");
+  zx_value bytes = library_check_string(arguments, list, 0, "rep");
   long long count = string_integer(arguments, list, 1, "rep");
   zx_value separator = library_is_nil(library_argument(arguments, list, 2))
                            ? undefined()
-                           : string_argument(arguments, list, 2, "rep");
+                           : library_check_string(arguments, list, 2, "rep");
   unsigned length = (unsigned)zxv_length(bytes);
   unsigned gap = is_nothing(separator) ? 0 : (unsigned)zxv_length(separator);
   if (count <= 0) {
@@ -291,7 +273,7 @@ static zx_value string_rep(zx_value context, zx_value arguments) {
 static zx_value string_reverse(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value bytes = string_argument(arguments, list, 0, "reverse");
+  zx_value bytes = library_check_string(arguments, list, 0, "reverse");
   unsigned length;
   char *data = string_copy(bytes, &length);
   for (unsigned i = 0, j = length; i + 1 < j; i++, j--) {
@@ -308,7 +290,7 @@ static zx_value string_reverse(zx_value context, zx_value arguments) {
 static zx_value byte_range(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value bytes = string_argument(arguments, list, 0, "byte");
+  zx_value bytes = library_check_string(arguments, list, 0, "byte");
   long long length = (long long)zxv_length(bytes);
   long long start = string_optional(arguments, list, 1, 1, "byte");
   long long end = string_optional(arguments, list, 2, start, "byte");
@@ -702,7 +684,8 @@ static zx_value string_format(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
   unsigned length;
-  char *format = string_copy(string_argument(arguments, list, 0, "format"), &length);
+  char *format =
+      string_copy(library_check_string(arguments, list, 0, "format"), &length);
   Buffer out = {0};
   unsigned argument = 1;
   for (unsigned i = 0; i < length; i++) {
@@ -786,8 +769,8 @@ static zx_value string_format(zx_value context, zx_value arguments) {
       break;
     case 'q': {
       unsigned value_length;
-      char *value = string_copy(string_argument(arguments, list, argument++, "format"),
-                                &value_length);
+      char *value = string_copy(
+          library_check_string(arguments, list, argument++, "format"), &value_length);
       format_quoted(&out, value, value_length);
       free(value);
       break;
@@ -1011,8 +994,8 @@ static zx_value search(zx_value subject, zx_value pattern_value, double init, in
 
 static zx_value find_or_match(zx_value arguments, int find, const char *function) {
   List list = list_of(arguments);
-  zx_value subject = string_argument(arguments, list, 0, function);
-  zx_value pattern_value = string_argument(arguments, list, 1, function);
+  zx_value subject = library_check_string(arguments, list, 0, function);
+  zx_value pattern_value = library_check_string(arguments, list, 1, function);
   long long init = string_optional(arguments, list, 2, 1, function);
   zx_value flag = find ? library_argument(arguments, list, 3) : undefined();
   int plain = !lua_absent(flag) && !zxv_same(flag, zxv_boolean(0));
@@ -1130,8 +1113,8 @@ static zx_value gmatch_step(zx_value state, zx_value arguments) {
 static zx_value string_gmatch(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value subject = string_argument(arguments, list, 0, "gmatch");
-  zx_value pattern = string_argument(arguments, list, 1, "gmatch");
+  zx_value subject = library_check_string(arguments, list, 0, "gmatch");
+  zx_value pattern = library_check_string(arguments, list, 1, "gmatch");
   zx_value state = zxv_table_new(zxv_number(3), zxv_number(0));
   zxv_table_set(state, zxv_number(1), subject);
   zxv_table_set(state, zxv_number(2), pattern);
@@ -1163,8 +1146,8 @@ static void gsub_value(Buffer *out, zx_value value, const char *s, const char *e
 static zx_value string_gsub(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value subject = string_argument(arguments, list, 0, "gsub");
-  zx_value pattern_value = string_argument(arguments, list, 1, "gsub");
+  zx_value subject = library_check_string(arguments, list, 0, "gsub");
+  zx_value pattern_value = library_check_string(arguments, list, 1, "gsub");
   zx_value replacement = library_argument(arguments, list, 2);
   int replace_text = is_kind(replacement, T_STRING) || is_kind(replacement, T_NUMBER);
   int replace_table =
@@ -1173,7 +1156,7 @@ static zx_value string_gsub(zx_value context, zx_value arguments) {
     return library_argument_error(2, "gsub", "string/function/table expected");
   }
   zx_value replacement_text =
-      replace_text ? string_argument(arguments, list, 2, "gsub") : undefined();
+      replace_text ? library_check_string(arguments, list, 2, "gsub") : undefined();
   /* The subject, pattern and replacement are copies, since a replacement
      function may search other strings while these are in use. */
   unsigned length, pattern_length, text_length = 0;

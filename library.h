@@ -153,6 +153,21 @@ static double library_check_number(zx_value arguments, List list, unsigned index
   return 0.0;
 }
 
+/* luaL_checklstring: bytes, or a number in its %.14g text. */
+static zx_value library_check_string(zx_value arguments, List list, unsigned index,
+                                     const char *function) {
+  zx_value value = library_argument(arguments, list, index);
+  if (is_kind(value, T_STRING)) {
+    return zxv_as_bytes(value);
+  }
+  if (is_kind(value, T_NUMBER)) {
+    char text[40];
+    format_number(zxv_as_number(value), text);
+    return library_text(text);
+  }
+  return library_type_error(arguments, list, index, function, zxv_string("string"));
+}
+
 /* Several results travel as a pack; one result travels as itself. */
 static zx_value library_values(const zx_value *items, unsigned count) {
   if (count == 1) {

@@ -17,6 +17,8 @@ arguments, explicit nil and foreign collections; families pass their original
 argument list so trailing result packs retain their meaning.
 Expected types travel as text values, so numeric argument checks share one
 body across library families rather than embedding separate C string pointers.
+The string, OS and I/O families also share their string argument check,
+preserving byte strings and formatting numbers with Lua's precision.
 
 `for_number` coerces a numeric for loop's start, limit and step like Lua
 `tonumber` and names the offending part when one is not a number.
