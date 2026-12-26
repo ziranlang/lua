@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <time.h>
 #include <zx.h>
-#include "../time/gregorian.h"
+#include "date_components.h"
 #include "library.h"
 
 /* Arguments ---------------------------------------------------------------*/
@@ -56,8 +56,8 @@ static zx_value os_file_failure(zx_value name, zx_value failure) {
 /* Calendar fields ---------------------------------------------------------*/
 
 typedef struct {
-  double year;
-  int month, day, hour, minute, second, weekday, yearday, dst;
+  OsCivil civil;
+  int dst;
   double offset; /* seconds east of UTC */
   zx_value zone;
 } OsTime;
@@ -95,12 +95,12 @@ static int os_local(double seconds, OsTime *t) {
     if (!is_kind(fields, T_ARRAY)) {
       return 0;
     }
-    t->year = zxv_as_number(zxv_get(fields, zxv_number(0.0)));
-    t->month = os_tm_field(zxv_get(fields, zxv_number(1.0)));
-    t->day = os_tm_field(zxv_get(fields, zxv_number(2.0)));
-    t->hour = os_tm_field(zxv_get(fields, zxv_number(3.0)));
-    t->minute = os_tm_field(zxv_get(fields, zxv_number(4.0)));
-    t->second = os_tm_field(zxv_get(fields, zxv_number(5.0)));
+    t->civil.year = zxv_as_number(zxv_get(fields, zxv_number(0.0)));
+    t->civil.month = os_tm_field(zxv_get(fields, zxv_number(1.0)));
+    t->civil.day = os_tm_field(zxv_get(fields, zxv_number(2.0)));
+    t->civil.hour = os_tm_field(zxv_get(fields, zxv_number(3.0)));
+    t->civil.minute = os_tm_field(zxv_get(fields, zxv_number(4.0)));
+    t->civil.second = os_tm_field(zxv_get(fields, zxv_number(5.0)));
     t->dst = os_tm_field(zxv_get(fields, zxv_number(6.0)));
     t->offset = zxv_as_number(zxv_get(fields, zxv_number(7.0)));
     t->zone = zxv_get(fields, zxv_number(8.0));
@@ -110,12 +110,12 @@ static int os_local(double seconds, OsTime *t) {
     return 0;
   }
   zx_value local = zxv_local_time(seconds);
-  t->year = zxv_as_number(zxv_get(local, zxv_string("year")));
-  t->month = os_tm_field(zxv_get(local, zxv_string("month")));
-  t->day = os_tm_field(zxv_get(local, zxv_string("day")));
-  t->hour = os_tm_field(zxv_get(local, zxv_string("hour")));
-  t->minute = os_tm_field(zxv_get(local, zxv_string("minute")));
-  t->second = os_tm_field(zxv_get(local, zxv_string("second")));
+  t->civil.year = zxv_as_number(zxv_get(local, zxv_string("year")));
+  t->civil.month = os_tm_field(zxv_get(local, zxv_string("month")));
+  t->civil.day = os_tm_field(zxv_get(local, zxv_string("day")));
+  t->civil.hour = os_tm_field(zxv_get(local, zxv_string("hour")));
+  t->civil.minute = os_tm_field(zxv_get(local, zxv_string("minute")));
+  t->civil.second = os_tm_field(zxv_get(local, zxv_string("second")));
   t->dst = -1;
   t->offset = -60.0 * zxv_as_number(zxv_get(local, zxv_string("offset")));
   t->zone = library_text("");
@@ -135,46 +135,35 @@ static double os_local_offset(double seconds) {
 
 enum { OS_WEEKDAY = 1, OS_YEARDAY = 2, OS_BOTH = 3 };
 
+static int os_valid_year(double year) {
+  return year - 1900.0 >= -2147483648.0 && year - 1900.0 <= 2147483647.0;
+}
+
 /* gmtime or localtime of whole seconds; 0 when C cannot represent it. */
 static int os_breakdown(double seconds, int utc, OsTime *t, int derived) {
   double days;
   if (utc) {
-    /* The quotient can round across a day boundary beyond 2^53; the exact
-       remainder settles the day. */
-    days = floor(seconds / 86400.0);
-    double remainder = seconds - days * 86400.0;
-    if (remainder < 0) {
-      days -= 1.0;
-      remainder += 86400.0;
-    } else if (remainder >= 86400.0) {
-      days += 1.0;
-      remainder -= 86400.0;
-    }
-    int rest = (int)remainder;
-    ziran_civil_from_days(days, &t->year, &t->month, &t->day);
-    t->hour = rest / 3600;
-    t->minute = rest / 60 % 60;
-    t->second = rest % 60;
+    days = os_utc_fields(seconds, &t->civil);
     t->dst = 0;
     t->offset = 0.0;
     t->zone = zxv_string("GMT");
   } else if (!os_local(seconds, t)) {
     return 0;
   }
-  if (!(t->year - 1900.0 >= -2147483648.0 && t->year - 1900.0 <= 2147483647.0)) {
+  if (!os_valid_year(t->civil.year)) {
     return 0;
   }
   if (!derived) {
     return 1;
   }
   if (!utc) {
-    days = ziran_days_from_civil(t->year, t->month, (double)t->day);
+    days = ziran_days_from_civil(t->civil.year, t->civil.month, (double)t->civil.day);
   }
   if (derived & OS_WEEKDAY) {
-    t->weekday = ziran_days_weekday(days);
+    t->civil.weekday = ziran_days_weekday(days);
   }
   if (derived & OS_YEARDAY) {
-    t->yearday = (int)(days - ziran_days_from_civil(t->year, 1, 1.0));
+    t->civil.yearday = (int)(days - ziran_days_from_civil(t->civil.year, 1, 1.0));
   }
   return 1;
 }
@@ -287,34 +276,6 @@ static int os_mktime(double year, double month, double day, double hour, double 
  * and %Z copies at most 63. */
 #define OS_CONVERSION_MAX 96
 
-static const char *const os_days[7] = {"Sunday",   "Monday", "Tuesday", "Wednesday",
-                                       "Thursday", "Friday", "Saturday"};
-static const char *const os_months[12] = {
-    "January", "February", "March",     "April",   "May",      "June",
-    "July",    "August",   "September", "October", "November", "December"};
-
-static size_t os_put(char *out, size_t at, const char *text) {
-  while (*text) {
-    out[at++] = *text++;
-  }
-  return at;
-}
-
-static size_t os_put3(char *out, size_t at, const char *text) {
-  for (int i = 0; i < 3; i++) {
-    out[at++] = text[i];
-  }
-  return at;
-}
-
-/* The range of a broken-down day, month or clock field guarantees two
- * digits. Write them directly without going through the wide formatter. */
-static size_t os_pair(char *out, size_t at, int part, char pad) {
-  out[at++] = part < 10 ? pad : (char)('0' + part / 10);
-  out[at++] = (char)('0' + part % 10);
-  return at;
-}
-
 /* A decimal number padded to WIDTH with PAD ('0', ' ' or none). Callers pass
  * whole numbers below 2^63 in magnitude; their digits come from integer
  * arithmetic, exact also above 2^53 (%s of a far time). */
@@ -347,17 +308,8 @@ static size_t os_number(char *out, size_t at, double value, int width, char pad)
   return at;
 }
 
-static size_t os_year(char *out, size_t at, double value) {
-  if (value >= 1000 && value < 10000) {
-    int year = (int)value;
-    at = os_pair(out, at, year / 100, '0');
-    return os_pair(out, at, year % 100, '0');
-  }
-  return os_number(out, at, value, 1, 0);
-}
-
 /* ISO 8601 week-based year and week of the date. */
-static void os_iso_week(const OsTime *t, double *year, int *week) {
+static void os_iso_week(const OsCivil *t, double *year, int *week) {
   int monday = (t->weekday + 6) % 7;
   double days_this = ziran_days_from_civil(t->year, 1, 1.0);
   double thursday =
@@ -373,8 +325,9 @@ static void os_iso_week(const OsTime *t, double *year, int *week) {
 
 /* One conversion of the C library's strftime in the C locale, as Lua 5.1
  * calls it for each "%x" in turn; an unknown conversion stays literal. */
-static size_t os_conversion(char *out, size_t at, char spec, const OsTime *t,
+static size_t os_conversion(char *out, size_t at, char spec, const OsTime *time,
                             double seconds, int utc) {
+  const OsCivil *t = &time->civil;
   int hour12 = t->hour % 12 ? t->hour % 12 : 12;
   double iso_year;
   int iso_week;
@@ -386,7 +339,7 @@ static size_t os_conversion(char *out, size_t at, char spec, const OsTime *t,
     out[at++] = ' ';
     at = os_pair(out, at, t->day, ' ');
     out[at++] = ' ';
-    at = os_conversion(out, at, 'T', t, seconds, utc);
+    at = os_conversion(out, at, 'T', time, seconds, utc);
     out[at++] = ' ';
     return os_year(out, at, t->year);
   case 'C':
@@ -471,54 +424,19 @@ static size_t os_conversion(char *out, size_t at, char spec, const OsTime *t,
   case 'y':
     return os_number(out, at, t->year - floor(t->year / 100.0) * 100.0, 2, '0');
   case 'z': {
-    double minutes = floor((t->offset < 0 ? -t->offset : t->offset) / 60.0);
-    out[at++] = t->offset < 0 ? '-' : '+';
+    double minutes = floor((time->offset < 0 ? -time->offset : time->offset) / 60.0);
+    out[at++] = time->offset < 0 ? '-' : '+';
     at = os_number(out, at, floor(minutes / 60.0), 2, '0');
     return os_number(out, at, minutes - floor(minutes / 60.0) * 60.0, 2, '0');
   }
   case 'Z': {
-    unsigned length = copy_chars(t->zone, out + at, 64);
+    unsigned length = copy_chars(time->zone, out + at, 64);
     return at + length;
   }
   default:
     out[at++] = '%';
     out[at++] = spec;
     return at;
-  }
-}
-
-/* Keep simple field projections separate from compound formats, zone
- * queries and week arithmetic. Only the latter need the full dispatcher. */
-static size_t os_component(char *out, size_t at, char spec, const OsTime *t) {
-  switch (spec) {
-  case 'a':
-    return os_put3(out, at, os_days[t->weekday]);
-  case 'A':
-    return os_put(out, at, os_days[t->weekday]);
-  case 'b':
-  case 'h':
-    return os_put3(out, at, os_months[t->month - 1]);
-  case 'B':
-    return os_put(out, at, os_months[t->month - 1]);
-  case 'Y':
-    return os_year(out, at, t->year);
-  case 'm':
-    return os_pair(out, at, t->month, '0');
-  case 'd':
-    return os_pair(out, at, t->day, '0');
-  case 'H':
-    return os_pair(out, at, t->hour, '0');
-  case 'M':
-    return os_pair(out, at, t->minute, '0');
-  case 'S':
-    return os_pair(out, at, t->second, '0');
-  case 'e':
-    return os_pair(out, at, t->day, ' ');
-  case '%':
-    out[at++] = '%';
-    return at;
-  default:
-    return SIZE_MAX;
   }
 }
 
@@ -571,7 +489,7 @@ static zx_value os_format_date(char *spec, double seconds, int text) {
       out[at++] = spec[i];
     } else {
       char code = spec[++i];
-      size_t next = os_component(out, at, code, &t);
+      size_t next = os_component(out, at, code, &t.civil);
       at = next == SIZE_MAX ? os_conversion(out, at, code, &t, seconds, utc) : next;
     }
   }
@@ -608,14 +526,14 @@ static zx_value os_date(zx_value context, zx_value arguments) {
       return undefined();
     }
     zx_value table = zxv_table_new(zxv_number(0.0), zxv_number(9.0));
-    os_set(table, "sec", zxv_number(t.second));
-    os_set(table, "min", zxv_number(t.minute));
-    os_set(table, "hour", zxv_number(t.hour));
-    os_set(table, "day", zxv_number(t.day));
-    os_set(table, "month", zxv_number(t.month));
-    os_set(table, "year", zxv_number(t.year));
-    os_set(table, "wday", zxv_number(t.weekday + 1));
-    os_set(table, "yday", zxv_number(t.yearday + 1));
+    os_set(table, "sec", zxv_number(t.civil.second));
+    os_set(table, "min", zxv_number(t.civil.minute));
+    os_set(table, "hour", zxv_number(t.civil.hour));
+    os_set(table, "day", zxv_number(t.civil.day));
+    os_set(table, "month", zxv_number(t.civil.month));
+    os_set(table, "year", zxv_number(t.civil.year));
+    os_set(table, "wday", zxv_number(t.civil.weekday + 1));
+    os_set(table, "yday", zxv_number(t.civil.yearday + 1));
     if (t.dst >= 0) {
       os_set(table, "isdst", zxv_boolean(t.dst));
     }
@@ -642,27 +560,17 @@ static zx_value os_component_date(zx_value format, zx_value timestamp) {
   if (!spec) {
     return fail("not enough memory", "", "", "");
   }
-  char out[6 * 128];
+  size_t length = strlen(spec);
+  char out[OS_COMPONENT_BYTES];
   int utc = spec[0] == '!';
   OsTime t;
-  if (strlen(spec) > sizeof out / 6 || !os_breakdown(seconds, utc, &t, OS_WEEKDAY)) {
+  if (length > OS_COMPONENT_LIMIT || !os_breakdown(seconds, utc, &t, OS_WEEKDAY)) {
     free(spec);
     return undefined();
   }
-  size_t at = 0;
-  for (size_t i = utc; spec[i]; i++) {
-    if (spec[i] != '%' || !spec[i + 1]) {
-      out[at++] = spec[i];
-    } else {
-      at = os_component(out, at, spec[++i], &t);
-      if (at == SIZE_MAX) {
-        free(spec);
-        return undefined();
-      }
-    }
-  }
+  size_t at = os_render_components(out, spec + utc, length - utc, &t.civil);
   free(spec);
-  return zxv_string_from_utf8(out, at);
+  return at == SIZE_MAX ? undefined() : zxv_string_from_utf8(out, at);
 }
 
 /* A zone abbreviation is host data and may contain non-UTF-8 bytes. */
@@ -674,17 +582,38 @@ static zx_value os_zone_date(zx_value format, zx_value timestamp) {
 
 /* type(os.date(...)) needs success or nil, not the rendered bytes. The
  * frontend excludes %s, whose local-time search updates os_guess_offset. */
-static zx_value os_date_type(zx_value utc, zx_value timestamp) {
+static zx_value os_local_date_type(zx_value timestamp) {
   double seconds =
       is_nothing(timestamp) ? os_now() : (double)os_truncate(zxv_as_number(timestamp));
-  /* Both UTC and local conversions are representable well inside the
-   * positive 32-bit time_t range, regardless of the local offset. */
+  /* Local conversion is representable well inside the positive 32-bit
+   * time_t range, regardless of the local offset. */
   if (seconds >= 172800.0 && seconds < 2147483648.0 - 172800.0) {
     return zxv_string("string");
   }
-  OsTime t;
-  return os_breakdown(seconds, zxv_truth(utc), &t, 0) ? zxv_string("string")
-                                                      : zxv_string("nil");
+  /* A successful host lookup already guarantees a representable struct tm. */
+  os_init_host();
+  int valid;
+  if (os_host) {
+    valid = is_kind(zxv_invoke(os_localtime_native, zxv_number(seconds)), T_ARRAY);
+  } else {
+    valid = os_local_range(seconds);
+    if (valid) {
+      /* Preserve platform conversion errors on guests with narrow time_t. */
+      zxv_local_time(seconds);
+    }
+  }
+  return valid ? zxv_string("string") : zxv_string("nil");
+}
+
+static zx_value os_date_type(zx_value utc, zx_value timestamp) {
+  if (!zxv_truth(utc)) {
+    return os_local_date_type(timestamp);
+  }
+  double seconds =
+      is_nothing(timestamp) ? os_now() : (double)os_truncate(zxv_as_number(timestamp));
+  OsCivil civil;
+  os_utc_fields(seconds, &civil);
+  return os_valid_year(civil.year) ? zxv_string("string") : zxv_string("nil");
 }
 
 /* Project only a non-escaping numeric calendar field. A failed conversion
@@ -698,24 +627,7 @@ static zx_value os_date_field(zx_value utc, zx_value timestamp, zx_value field) 
   if (!os_breakdown(seconds, zxv_truth(utc), &t, derived)) {
     return undefined();
   }
-  switch (index) {
-  case 0:
-    return zxv_number(t.year);
-  case 1:
-    return zxv_number(t.month);
-  case 2:
-    return zxv_number(t.day);
-  case 3:
-    return zxv_number(t.hour);
-  case 4:
-    return zxv_number(t.minute);
-  case 5:
-    return zxv_number(t.second);
-  case 6:
-    return zxv_number(t.weekday + 1);
-  default:
-    return zxv_number(t.yearday + 1);
-  }
+  return zxv_number(os_civil_field(&t.civil, index));
 }
 
 /* lua_getfield through metamethods, then lua_isnumber and the C int cast. */
@@ -982,6 +894,7 @@ static void zx_module_init(void) {
   zxv_export("install", zxv_bind(os_install, undefined()));
   zxv_export("civilTime", zxv_callback(os_civil_time));
   zxv_export("zoneDate", zxv_callback(os_zone_date));
+  zxv_export("localDateType", zxv_callback(os_local_date_type));
   zxv_export("dateType", zxv_callback(os_date_type));
   zxv_export("scalarTime", zxv_callback(os_scalar_time));
   zxv_export("componentDate", zxv_callback(os_component_date));
