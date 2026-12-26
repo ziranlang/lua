@@ -302,16 +302,21 @@ static size_t os_put3(char *out, size_t at, const char *text) {
   return at;
 }
 
+/* The range of a broken-down day, month or clock field guarantees two
+ * digits. Write them directly without going through the wide formatter. */
+static size_t os_pair(char *out, size_t at, int part, char pad) {
+  out[at++] = part < 10 ? pad : (char)('0' + part / 10);
+  out[at++] = (char)('0' + part % 10);
+  return at;
+}
+
 /* A decimal number padded to WIDTH with PAD ('0', ' ' or none). Callers pass
  * whole numbers below 2^63 in magnitude; their digits come from integer
  * arithmetic, exact also above 2^53 (%s of a far time). */
 static size_t os_number(char *out, size_t at, double value, int width, char pad) {
   /* Two-digit clock and calendar components need no 64-bit division. */
   if (width == 2 && pad && value >= 0 && value < 100 && value == floor(value)) {
-    int part = (int)value;
-    out[at++] = part < 10 ? pad : (char)('0' + part / 10);
-    out[at++] = (char)('0' + part % 10);
-    return at;
+    return os_pair(out, at, (int)value, pad);
   }
   char digits[24];
   int negative = value < 0;
@@ -337,6 +342,15 @@ static size_t os_number(char *out, size_t at, double value, int width, char pad)
   return at;
 }
 
+static size_t os_year(char *out, size_t at, double value) {
+  if (value >= 1000 && value < 10000) {
+    int year = (int)value;
+    at = os_pair(out, at, year / 100, '0');
+    return os_pair(out, at, year % 100, '0');
+  }
+  return os_number(out, at, value, 1, 0);
+}
+
 /* ISO 8601 week-based year and week of the date. */
 static void os_iso_week(const OsTime *t, double *year, int *week) {
   int monday = (t->weekday + 6) % 7;
@@ -360,64 +374,45 @@ static size_t os_conversion(char *out, size_t at, char spec, const OsTime *t,
   double iso_year;
   int iso_week;
   switch (spec) {
-  case 'a':
-    return os_put3(out, at, os_days[t->weekday]);
-  case 'A':
-    return os_put(out, at, os_days[t->weekday]);
-  case 'b':
-  case 'h':
-    return os_put3(out, at, os_months[t->month - 1]);
-  case 'B':
-    return os_put(out, at, os_months[t->month - 1]);
   case 'c':
-    at = os_conversion(out, at, 'a', t, seconds, utc);
+    at = os_put3(out, at, os_days[t->weekday]);
     out[at++] = ' ';
-    at = os_conversion(out, at, 'b', t, seconds, utc);
+    at = os_put3(out, at, os_months[t->month - 1]);
     out[at++] = ' ';
-    at = os_number(out, at, t->day, 2, ' ');
+    at = os_pair(out, at, t->day, ' ');
     out[at++] = ' ';
     at = os_conversion(out, at, 'T', t, seconds, utc);
     out[at++] = ' ';
-    return os_number(out, at, t->year, 1, 0);
+    return os_year(out, at, t->year);
   case 'C':
     return os_number(out, at, floor(t->year / 100.0), 2, '0');
-  case 'd':
-    return os_number(out, at, t->day, 2, '0');
   case 'D':
   case 'x':
-    at = os_number(out, at, t->month, 2, '0');
+    at = os_pair(out, at, t->month, '0');
     out[at++] = '/';
-    at = os_number(out, at, t->day, 2, '0');
+    at = os_pair(out, at, t->day, '0');
     out[at++] = '/';
     return os_number(out, at, t->year - floor(t->year / 100.0) * 100.0, 2, '0');
-  case 'e':
-    return os_number(out, at, t->day, 2, ' ');
   case 'F':
-    at = os_number(out, at, t->year, 1, 0);
+    at = os_year(out, at, t->year);
     out[at++] = '-';
-    at = os_number(out, at, t->month, 2, '0');
+    at = os_pair(out, at, t->month, '0');
     out[at++] = '-';
-    return os_number(out, at, t->day, 2, '0');
+    return os_pair(out, at, t->day, '0');
   case 'g':
   case 'G':
     os_iso_week(t, &iso_year, &iso_week);
     return spec == 'G'
-               ? os_number(out, at, iso_year, 1, 0)
+               ? os_year(out, at, iso_year)
                : os_number(out, at, iso_year - floor(iso_year / 100.0) * 100.0, 2, '0');
-  case 'H':
-    return os_number(out, at, t->hour, 2, '0');
   case 'I':
-    return os_number(out, at, hour12, 2, '0');
+    return os_pair(out, at, hour12, '0');
   case 'j':
     return os_number(out, at, t->yearday + 1, 3, '0');
   case 'k':
-    return os_number(out, at, t->hour, 2, ' ');
+    return os_pair(out, at, t->hour, ' ');
   case 'l':
-    return os_number(out, at, hour12, 2, ' ');
-  case 'm':
-    return os_number(out, at, t->month, 2, '0');
-  case 'M':
-    return os_number(out, at, t->minute, 2, '0');
+    return os_pair(out, at, hour12, ' ');
   case 'n':
     out[at++] = '\n';
     return at;
@@ -426,17 +421,17 @@ static size_t os_conversion(char *out, size_t at, char spec, const OsTime *t,
   case 'P':
     return os_put(out, at, t->hour < 12 ? "am" : "pm");
   case 'r':
-    at = os_number(out, at, hour12, 2, '0');
+    at = os_pair(out, at, hour12, '0');
     out[at++] = ':';
-    at = os_number(out, at, t->minute, 2, '0');
+    at = os_pair(out, at, t->minute, '0');
     out[at++] = ':';
-    at = os_number(out, at, t->second, 2, '0');
+    at = os_pair(out, at, t->second, '0');
     out[at++] = ' ';
     return os_put(out, at, t->hour < 12 ? "AM" : "PM");
   case 'R':
-    at = os_number(out, at, t->hour, 2, '0');
+    at = os_pair(out, at, t->hour, '0');
     out[at++] = ':';
-    return os_number(out, at, t->minute, 2, '0');
+    return os_pair(out, at, t->minute, '0');
   case 's': {
     /* mktime of the fields, so UTC fields read as local standard time,
        since gmtime's daylight flag is 0. */
@@ -447,18 +442,16 @@ static size_t os_conversion(char *out, size_t at, char spec, const OsTime *t,
     }
     return os_number(out, at, local, 1, 0);
   }
-  case 'S':
-    return os_number(out, at, t->second, 2, '0');
   case 't':
     out[at++] = '\t';
     return at;
   case 'T':
   case 'X':
-    at = os_number(out, at, t->hour, 2, '0');
+    at = os_pair(out, at, t->hour, '0');
     out[at++] = ':';
-    at = os_number(out, at, t->minute, 2, '0');
+    at = os_pair(out, at, t->minute, '0');
     out[at++] = ':';
-    return os_number(out, at, t->second, 2, '0');
+    return os_pair(out, at, t->second, '0');
   case 'u':
     return os_number(out, at, t->weekday ? t->weekday : 7, 1, 0);
   case 'U':
@@ -472,8 +465,6 @@ static size_t os_conversion(char *out, size_t at, char spec, const OsTime *t,
     return os_number(out, at, (t->yearday + 7 - (t->weekday + 6) % 7) / 7, 2, '0');
   case 'y':
     return os_number(out, at, t->year - floor(t->year / 100.0) * 100.0, 2, '0');
-  case 'Y':
-    return os_number(out, at, t->year, 1, 0);
   case 'z': {
     double minutes = floor((t->offset < 0 ? -t->offset : t->offset) / 60.0);
     out[at++] = t->offset < 0 ? '-' : '+';
@@ -484,13 +475,46 @@ static size_t os_conversion(char *out, size_t at, char spec, const OsTime *t,
     unsigned length = copy_chars(t->zone, out + at, 64);
     return at + length;
   }
-  case '%':
-    out[at++] = '%';
-    return at;
   default:
     out[at++] = '%';
     out[at++] = spec;
     return at;
+  }
+}
+
+/* Keep simple field projections separate from compound formats, zone
+ * queries and week arithmetic. Only the latter need the full dispatcher. */
+static size_t os_component(char *out, size_t at, char spec, const OsTime *t,
+                           double seconds, int utc) {
+  switch (spec) {
+  case 'a':
+    return os_put3(out, at, os_days[t->weekday]);
+  case 'A':
+    return os_put(out, at, os_days[t->weekday]);
+  case 'b':
+  case 'h':
+    return os_put3(out, at, os_months[t->month - 1]);
+  case 'B':
+    return os_put(out, at, os_months[t->month - 1]);
+  case 'Y':
+    return os_year(out, at, t->year);
+  case 'm':
+    return os_pair(out, at, t->month, '0');
+  case 'd':
+    return os_pair(out, at, t->day, '0');
+  case 'H':
+    return os_pair(out, at, t->hour, '0');
+  case 'M':
+    return os_pair(out, at, t->minute, '0');
+  case 'S':
+    return os_pair(out, at, t->second, '0');
+  case 'e':
+    return os_pair(out, at, t->day, ' ');
+  case '%':
+    out[at++] = '%';
+    return at;
+  default:
+    return os_conversion(out, at, spec, t, seconds, utc);
   }
 }
 
@@ -542,7 +566,7 @@ static zx_value os_format_date(char *spec, double seconds, int text) {
     if (spec[i] != '%' || i + 1 == length) {
       out[at++] = spec[i];
     } else {
-      at = os_conversion(out, at, spec[++i], &t, seconds, utc);
+      at = os_component(out, at, spec[++i], &t, seconds, utc);
     }
   }
   out[at] = 0;
