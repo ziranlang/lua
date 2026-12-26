@@ -73,6 +73,7 @@ static int os_local_range(double seconds) {
 
 static int os_host;
 static zx_value os_localtime_native;
+static void os_init_host(void);
 
 /* A broken-down field from the host or the engine: a whole number in int's
  * range, as struct tm holds it. */
@@ -87,6 +88,7 @@ static int os_tm_field(zx_value value) {
 /* The zone's facts at an instant; dst is 1, 0 or -1 when unknown. Returns
  * 0 when the host cannot represent the time. */
 static int os_local(double seconds, OsTime *t) {
+  os_init_host();
   if (os_host) {
     zx_value fields = zxv_call1(os_localtime_native, zxv_number(seconds));
     if (!is_kind(fields, T_ARRAY)) {
@@ -120,6 +122,12 @@ static int os_local(double seconds, OsTime *t) {
 }
 
 static double os_local_offset(double seconds) {
+  /* The offset search does not consume the remaining broken-down fields. */
+  if (os_host) {
+    zx_value fields = zxv_call1(os_localtime_native, zxv_number(seconds));
+    return is_kind(fields, T_ARRAY) ? zxv_as_number(zxv_get(fields, zxv_number(7.0)))
+                                    : 0.0;
+  }
   OsTime t;
   return os_local(seconds, &t) ? t.offset : 0.0;
 }
@@ -171,6 +179,7 @@ static double os_guess_offset;
 
 static int os_mktime(double year, double month, double day, double hour, double minute,
                      double second, int dst, double *out) {
+  os_init_host();
   double years = floor(month / 12.0);
   int index = (int)(month - years * 12.0);
   /* Every field is a whole int, so the days and the time of day are exact
@@ -254,6 +263,13 @@ static size_t os_put3(char *out, size_t at, const char *text) {
  * whole numbers below 2^63 in magnitude; their digits come from integer
  * arithmetic, exact also above 2^53 (%s of a far time). */
 static size_t os_number(char *out, size_t at, double value, int width, char pad) {
+  /* Two-digit clock and calendar components need no 64-bit division. */
+  if (width == 2 && pad && value >= 0 && value < 100 && value == floor(value)) {
+    int part = (int)value;
+    out[at++] = part < 10 ? pad : (char)('0' + part / 10);
+    out[at++] = (char)('0' + part % 10);
+    return at;
+  }
   char digits[24];
   int negative = value < 0;
   double magnitude = negative ? -value : value;
@@ -449,17 +465,7 @@ static void os_set(zx_value table, const char *key, zx_value value) {
 
 /* os.date([format [, time]]): "!" selects UTC, "*t" a field table; other
  * text formats each "%x" in the C locale. An unrepresentable date is nil. */
-static zx_value os_date(zx_value context, zx_value arguments) {
-  (void)context;
-  List list = list_of(arguments);
-  zx_value format = library_is_nil(library_argument(arguments, list, 0))
-                        ? library_text("%c")
-                        : library_check_string(arguments, list, 0, "date");
-  double seconds =
-      library_is_nil(library_argument(arguments, list, 1))
-          ? os_now()
-          : (double)os_truncate(library_check_number(arguments, list, 1, "date"));
-  char *spec = zxv_utf8(format);
+static zx_value os_format_date(char *spec, double seconds) {
   if (!spec) {
     return fail("not enough memory", "", "", "");
   }
@@ -469,22 +475,6 @@ static zx_value os_date(zx_value context, zx_value arguments) {
   if (!os_breakdown(seconds, utc, &t)) {
     free(spec);
     return undefined();
-  }
-  if (!strcmp(spec + utc, "*t")) {
-    free(spec);
-    zx_value table = zxv_table_new(zxv_number(0.0), zxv_number(9.0));
-    os_set(table, "sec", zxv_number(t.second));
-    os_set(table, "min", zxv_number(t.minute));
-    os_set(table, "hour", zxv_number(t.hour));
-    os_set(table, "day", zxv_number(t.day));
-    os_set(table, "month", zxv_number(t.month));
-    os_set(table, "year", zxv_number(t.year));
-    os_set(table, "wday", zxv_number(t.weekday + 1));
-    os_set(table, "yday", zxv_number(t.yearday + 1));
-    if (t.dst >= 0) {
-      os_set(table, "isdst", zxv_boolean(t.dst));
-    }
-    return table;
   }
   /* Each format byte writes at most OS_CONVERSION_MAX bytes, so the
    * output needs length * OS_CONVERSION_MAX + 1; size that before
@@ -519,6 +509,83 @@ static zx_value os_date(zx_value context, zx_value arguments) {
   return result;
 }
 
+static zx_value os_date(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value format = library_is_nil(library_argument(arguments, list, 0))
+                        ? library_text("%c")
+                        : library_check_string(arguments, list, 0, "date");
+  double seconds =
+      library_is_nil(library_argument(arguments, list, 1))
+          ? os_now()
+          : (double)os_truncate(library_check_number(arguments, list, 1, "date"));
+  /* A format is a C string, even when the Lua bytes contain a NUL. */
+  char *spec = zxv_utf8(format);
+  if (!spec) {
+    return fail("not enough memory", "", "", "");
+  }
+  int utc = spec[0] == '!';
+  int table_format = !strcmp(spec + utc, "*t");
+  if (table_format) {
+    free(spec);
+    OsTime t;
+    if (!os_breakdown(seconds, utc, &t)) {
+      return undefined();
+    }
+    zx_value table = zxv_table_new(zxv_number(0.0), zxv_number(9.0));
+    os_set(table, "sec", zxv_number(t.second));
+    os_set(table, "min", zxv_number(t.minute));
+    os_set(table, "hour", zxv_number(t.hour));
+    os_set(table, "day", zxv_number(t.day));
+    os_set(table, "month", zxv_number(t.month));
+    os_set(table, "year", zxv_number(t.year));
+    os_set(table, "wday", zxv_number(t.weekday + 1));
+    os_set(table, "yday", zxv_number(t.yearday + 1));
+    if (t.dst >= 0) {
+      os_set(table, "isdst", zxv_boolean(t.dst));
+    }
+    return table;
+  }
+  return os_format_date(spec, seconds);
+}
+
+/* Private scalar chunks have no global table. Use the same calendar and
+ * host selection without constructing an argument list or opening os. */
+static zx_value os_scalar_date(zx_value format, zx_value timestamp) {
+  double seconds =
+      is_nothing(timestamp) ? os_now() : (double)os_truncate(zxv_as_number(timestamp));
+  return zxv_as_text(os_format_date(zxv_utf8(format), seconds));
+}
+
+/* Project only a non-escaping numeric calendar field. A failed conversion
+ * still goes through Lua's normal nil-index diagnostic in the caller. */
+static zx_value os_date_field(zx_value utc, zx_value timestamp, zx_value field) {
+  double seconds =
+      is_nothing(timestamp) ? os_now() : (double)os_truncate(zxv_as_number(timestamp));
+  OsTime t;
+  if (!os_breakdown(seconds, zxv_truth(utc), &t)) {
+    return undefined();
+  }
+  switch ((int)zxv_as_number(field)) {
+  case 0:
+    return zxv_number(t.year);
+  case 1:
+    return zxv_number(t.month);
+  case 2:
+    return zxv_number(t.day);
+  case 3:
+    return zxv_number(t.hour);
+  case 4:
+    return zxv_number(t.minute);
+  case 5:
+    return zxv_number(t.second);
+  case 6:
+    return zxv_number(t.weekday + 1);
+  default:
+    return zxv_number(t.yearday + 1);
+  }
+}
+
 /* lua_getfield through metamethods, then lua_isnumber and the C int cast. */
 static zx_value os_index;
 
@@ -542,6 +609,27 @@ static int os_field(zx_value table, const char *key, int fallback, double *out) 
   return 1;
 }
 
+static zx_value os_instant(double year, double month, double day, double hour,
+                           double minute, double second, zx_value dst) {
+  double instant;
+  if (!os_mktime(year, month - 1.0, day, hour, minute, second,
+                 library_is_nil(dst) ? -1 : zxv_truth(dst), &instant) ||
+      instant == -1.0) {
+    return undefined();
+  }
+  return zxv_number(instant);
+}
+
+/* The frontend only passes fresh records with numeric fields and known
+ * names. Convert just as os_field would, including wrapping to signed int. */
+static zx_value os_scalar_time(zx_value year, zx_value month, zx_value day,
+                               zx_value hour, zx_value minute, zx_value second,
+                               zx_value dst) {
+  return os_instant(os_int(zxv_as_number(year)), os_int(zxv_as_number(month)),
+                    os_int(zxv_as_number(day)), os_int(zxv_as_number(hour)),
+                    os_int(zxv_as_number(minute)), os_int(zxv_as_number(second)), dst);
+}
+
 static zx_value os_time(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
@@ -560,23 +648,24 @@ static zx_value os_time(zx_value context, zx_value arguments) {
   os_field(table, "month", -1, &month);
   os_field(table, "year", -1, &year);
   zx_value dst = zxv_call3(os_index, table, zxv_string("isdst"), undefined());
-  double instant;
-  if (!os_mktime(year, month - 1.0, day, hour, minute, second,
-                 library_is_nil(dst) ? -1 : zxv_truth(dst), &instant) ||
-      instant == -1.0) {
-    return undefined();
-  }
-  return zxv_number(instant);
+  return os_instant(year, month, day, hour, minute, second, dst);
+}
+
+static zx_value os_timestamp(void) {
+  return zxv_number(os_now());
+}
+
+static zx_value os_difference(zx_value later, zx_value earlier) {
+  return zxv_number((double)os_truncate(zxv_as_number(later)) -
+                    (double)os_truncate(zxv_as_number(earlier)));
 }
 
 static zx_value os_difftime(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  double later =
-      (double)os_truncate(library_check_number(arguments, list, 0, "difftime"));
-  double earlier =
-      (double)os_truncate(os_optional_number(arguments, list, 1, 0.0, "difftime"));
-  return zxv_number(later - earlier);
+  double later = library_check_number(arguments, list, 0, "difftime");
+  double earlier = os_optional_number(arguments, list, 1, 0.0, "difftime");
+  return os_difference(zxv_number(later), zxv_number(earlier));
 }
 
 static zx_value os_getenv(zx_value context, zx_value arguments) {
@@ -689,6 +778,16 @@ static int os_bound;
 
 static void os_init(void) {
   os_index = zx_import("./lua.c", "index");
+  os_init_host();
+}
+
+static int os_host_initialized;
+
+static void os_init_host(void) {
+  if (os_host_initialized) {
+    return;
+  }
+  os_host_initialized = 1;
   os_host =
       zxv_truth(zxv_get(zxv_protect(zxv_bind(os_probe, undefined())), zxv_number(0.0)));
   if (os_host) {
@@ -749,6 +848,11 @@ static void zx_module_init(void) {
   zxv_export("open", zxv_bind(os_open, undefined()));
   zxv_export("prepare", zxv_bind(os_prepare, undefined()));
   zxv_export("install", zxv_bind(os_install, undefined()));
+  zxv_export("scalarTime", zxv_callback(os_scalar_time));
+  zxv_export("scalarDate", zxv_callback(os_scalar_date));
+  zxv_export("dateField", zxv_callback(os_date_field));
+  zxv_export("timestamp", zxv_callback(os_timestamp));
+  zxv_export("difference", zxv_callback(os_difference));
   zxv_export("clock", zxv_bind(os_clock, undefined()));
   zxv_export("date", zxv_bind(os_date, undefined()));
   zxv_export("difftime", zxv_bind(os_difftime, undefined()));

@@ -21,6 +21,16 @@ export declare function date(...args: any[]): any;
 
 export declare function clock(...args: any[]): any;
 
+export declare function difference(...args: any[]): any;
+
+export declare function timestamp(...args: any[]): any;
+
+export declare function dateField(...args: any[]): any;
+
+export declare function scalarDate(...args: any[]): any;
+
+export declare function scalarTime(...args: any[]): any;
+
 export declare function install(...args: any[]): any;
 
 export declare function prepare(...args: any[]): any;
