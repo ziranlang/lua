@@ -133,13 +133,10 @@ static double os_local_offset(double seconds) {
   return os_local(seconds, &t) ? t.offset : 0.0;
 }
 
-static void os_fill_derived(OsTime *t, double days) {
-  t->weekday = ziran_days_weekday(days);
-  t->yearday = (int)(days - ziran_days_from_civil(t->year, 1, 1.0));
-}
+enum { OS_WEEKDAY = 1, OS_YEARDAY = 2, OS_BOTH = 3 };
 
 /* gmtime or localtime of whole seconds; 0 when C cannot represent it. */
-static int os_breakdown(double seconds, int utc, OsTime *t) {
+static int os_breakdown(double seconds, int utc, OsTime *t, int derived) {
   double days;
   if (utc) {
     /* The quotient can round across a day boundary beyond 2^53; the exact
@@ -167,10 +164,18 @@ static int os_breakdown(double seconds, int utc, OsTime *t) {
   if (!(t->year - 1900.0 >= -2147483648.0 && t->year - 1900.0 <= 2147483647.0)) {
     return 0;
   }
+  if (!derived) {
+    return 1;
+  }
   if (!utc) {
     days = ziran_days_from_civil(t->year, t->month, (double)t->day);
   }
-  os_fill_derived(t, days);
+  if (derived & OS_WEEKDAY) {
+    t->weekday = ziran_days_weekday(days);
+  }
+  if (derived & OS_YEARDAY) {
+    t->yearday = (int)(days - ziran_days_from_civil(t->year, 1, 1.0));
+  }
   return 1;
 }
 
@@ -484,8 +489,7 @@ static size_t os_conversion(char *out, size_t at, char spec, const OsTime *t,
 
 /* Keep simple field projections separate from compound formats, zone
  * queries and week arithmetic. Only the latter need the full dispatcher. */
-static size_t os_component(char *out, size_t at, char spec, const OsTime *t,
-                           double seconds, int utc) {
+static size_t os_component(char *out, size_t at, char spec, const OsTime *t) {
   switch (spec) {
   case 'a':
     return os_put3(out, at, os_days[t->weekday]);
@@ -514,7 +518,7 @@ static size_t os_component(char *out, size_t at, char spec, const OsTime *t,
     out[at++] = '%';
     return at;
   default:
-    return os_conversion(out, at, spec, t, seconds, utc);
+    return SIZE_MAX;
   }
 }
 
@@ -539,7 +543,7 @@ static zx_value os_format_date(char *spec, double seconds, int text) {
   size_t length = strlen(spec);
   int utc = spec[0] == '!';
   OsTime t;
-  if (!os_breakdown(seconds, utc, &t)) {
+  if (!os_breakdown(seconds, utc, &t, OS_BOTH)) {
     free(spec);
     return undefined();
   }
@@ -566,7 +570,9 @@ static zx_value os_format_date(char *spec, double seconds, int text) {
     if (spec[i] != '%' || i + 1 == length) {
       out[at++] = spec[i];
     } else {
-      at = os_component(out, at, spec[++i], &t, seconds, utc);
+      char code = spec[++i];
+      size_t next = os_component(out, at, code, &t);
+      at = next == SIZE_MAX ? os_conversion(out, at, code, &t, seconds, utc) : next;
     }
   }
   out[at] = 0;
@@ -598,7 +604,7 @@ static zx_value os_date(zx_value context, zx_value arguments) {
   if (table_format) {
     free(spec);
     OsTime t;
-    if (!os_breakdown(seconds, utc, &t)) {
+    if (!os_breakdown(seconds, utc, &t, OS_BOTH)) {
       return undefined();
     }
     zx_value table = zxv_table_new(zxv_number(0.0), zxv_number(9.0));
@@ -626,6 +632,39 @@ static zx_value os_scalar_date(zx_value format, zx_value timestamp) {
   return os_format_date(zxv_utf8(format), seconds, 1);
 }
 
+/* A direct field writes at most eleven bytes (a signed year) for two
+ * input bytes. The compiler selects this entry for short literal formats
+ * and the module checks the bound before writing to the stack buffer. */
+static zx_value os_component_date(zx_value format, zx_value timestamp) {
+  double seconds =
+      is_nothing(timestamp) ? os_now() : (double)os_truncate(zxv_as_number(timestamp));
+  char *spec = zxv_utf8(format);
+  if (!spec) {
+    return fail("not enough memory", "", "", "");
+  }
+  char out[6 * 128];
+  int utc = spec[0] == '!';
+  OsTime t;
+  if (strlen(spec) > sizeof out / 6 || !os_breakdown(seconds, utc, &t, OS_WEEKDAY)) {
+    free(spec);
+    return undefined();
+  }
+  size_t at = 0;
+  for (size_t i = utc; spec[i]; i++) {
+    if (spec[i] != '%' || !spec[i + 1]) {
+      out[at++] = spec[i];
+    } else {
+      at = os_component(out, at, spec[++i], &t);
+      if (at == SIZE_MAX) {
+        free(spec);
+        return undefined();
+      }
+    }
+  }
+  free(spec);
+  return zxv_string_from_utf8(out, at);
+}
+
 /* A zone abbreviation is host data and may contain non-UTF-8 bytes. */
 static zx_value os_zone_date(zx_value format, zx_value timestamp) {
   double seconds =
@@ -644,8 +683,8 @@ static zx_value os_date_type(zx_value utc, zx_value timestamp) {
     return zxv_string("string");
   }
   OsTime t;
-  return os_breakdown(seconds, zxv_truth(utc), &t) ? zxv_string("string")
-                                                   : zxv_string("nil");
+  return os_breakdown(seconds, zxv_truth(utc), &t, 0) ? zxv_string("string")
+                                                      : zxv_string("nil");
 }
 
 /* Project only a non-escaping numeric calendar field. A failed conversion
@@ -654,10 +693,12 @@ static zx_value os_date_field(zx_value utc, zx_value timestamp, zx_value field) 
   double seconds =
       is_nothing(timestamp) ? os_now() : (double)os_truncate(zxv_as_number(timestamp));
   OsTime t;
-  if (!os_breakdown(seconds, zxv_truth(utc), &t)) {
+  int index = (int)zxv_as_number(field);
+  int derived = index == 6 ? OS_WEEKDAY : (index >= 0 && index < 6) ? 0 : OS_YEARDAY;
+  if (!os_breakdown(seconds, zxv_truth(utc), &t, derived)) {
     return undefined();
   }
-  switch ((int)zxv_as_number(field)) {
+  switch (index) {
   case 0:
     return zxv_number(t.year);
   case 1:
@@ -943,6 +984,7 @@ static void zx_module_init(void) {
   zxv_export("zoneDate", zxv_callback(os_zone_date));
   zxv_export("dateType", zxv_callback(os_date_type));
   zxv_export("scalarTime", zxv_callback(os_scalar_time));
+  zxv_export("componentDate", zxv_callback(os_component_date));
   zxv_export("scalarDate", zxv_callback(os_scalar_date));
   zxv_export("dateField", zxv_callback(os_date_field));
   zxv_export("timestamp", zxv_callback(os_timestamp));

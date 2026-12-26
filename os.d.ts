@@ -29,6 +29,8 @@ export declare function dateField(...args: any[]): any;
 
 export declare function scalarDate(...args: any[]): any;
 
+export declare function componentDate(...args: any[]): any;
+
 export declare function scalarTime(...args: any[]): any;
 
 export declare function dateType(...args: any[]): any;
