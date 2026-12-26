@@ -479,6 +479,8 @@ static zx_value debug_sethook(zx_value context, zx_value arguments) {
     hook_count = hook_left = count;
     free(mask);
   }
+  lua_store(zx_import("./state.c", "hook_active"), 0,
+            zxv_boolean(!library_is_nil(hook_function)));
   return library_none();
 }
 

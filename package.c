@@ -747,8 +747,19 @@ static zx_value package_open(zx_value context, zx_value arguments) {
                 library_text("/\n;\n?\n!\n-\n"));
   zxv_table_set(package_table, key_of(zxv_string("loaded")), package_loaded);
   zx_value preload = zxv_table_new(zxv_number(0.0), zxv_number(4.0));
-  zxv_table_set(preload, library_text("ffi"),
-                zxv_bind(package_ffi, package_base(environment, "math")));
+  /* Keep the portable symbols independent of later writes to Lua's math table. */
+  static const char *const symbols[] = {
+      "abs",  "acos",  "asin", "atan",  "atan2", "ceil", "cos",  "cosh", "exp", "floor",
+      "fmod", "ldexp", "log",  "log10", "pow",   "sin",  "sinh", "sqrt", "tan", "tanh"};
+  zx_value math = package_base(environment, "math"),
+           bindings = zxv_table_new(zxv_number(0), zxv_number(20));
+  if (lua_is_table(math)) {
+    for (unsigned i = 0; i < sizeof symbols / sizeof symbols[0]; i++) {
+      zx_value key = library_text(symbols[i]);
+      zxv_table_set(bindings, key, zxv_table_get(math, key));
+    }
+  }
+  zxv_table_set(preload, library_text("ffi"), zxv_bind(package_ffi, bindings));
   zxv_table_set(preload, library_text("table.new"),
                 zxv_bind(package_table_loader, zxv_boolean(0)));
   zxv_table_set(preload, library_text("table.clear"),

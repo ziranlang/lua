@@ -272,3 +272,18 @@ ffi.cdef 'typedef struct { int x, y; } Point;'
 local point = ffi.new('Point', 3, 4)
 print(point.x, point.y, ffi.sizeof('Point'))
 ```
+
+### Portable loop traces
+
+The [JIT library](https://luajit.org/ext_jit.html) follows the LuaJIT
+2.1.1737090214 guest profile above. Its MIT-licensed machine-code generator
+requires LuaJIT VM frames. Ziran instead uses the existing ZX runtime compiler
+and frame metadata. Eligible numeric `for` loops update one uncaptured local
+with the loop counter using `+`, `-`, `*` or `/`. Debug hooks and other loop
+bodies use ordinary execution. `jit.opt.start` accepts `hotloop`, `maxtrace`
+and levels 0–3. `jit.attach` supports trace events.
+
+`jit.util` describes ZX instruction records and virtual function indices.
+Trace code is serialized ZX, and snapshots contain entry operands. These
+values are specific to Ziran. `jit.security` reports guest profile options,
+not host protections. The PRNG state controls trace eviction.
