@@ -85,12 +85,13 @@ static int os_tm_field(zx_value value) {
   return (int)number;
 }
 
-/* The zone's facts at an instant; dst is 1, 0 or -1 when unknown. Returns
- * 0 when the host cannot represent the time. */
+/* The host returns fields directly and cannot produce a Lua tail call.
+ * Invoke it without the Lua function adapter on both local-time paths.
+ * dst is 1, 0 or -1 when unknown. Return 0 for unrepresentable times. */
 static int os_local(double seconds, OsTime *t) {
   os_init_host();
   if (os_host) {
-    zx_value fields = zxv_call1(os_localtime_native, zxv_number(seconds));
+    zx_value fields = zxv_invoke(os_localtime_native, zxv_number(seconds));
     if (!is_kind(fields, T_ARRAY)) {
       return 0;
     }
@@ -124,7 +125,7 @@ static int os_local(double seconds, OsTime *t) {
 static double os_local_offset(double seconds) {
   /* The offset search does not consume the remaining broken-down fields. */
   if (os_host) {
-    zx_value fields = zxv_call1(os_localtime_native, zxv_number(seconds));
+    zx_value fields = zxv_invoke(os_localtime_native, zxv_number(seconds));
     return is_kind(fields, T_ARRAY) ? zxv_as_number(zxv_get(fields, zxv_number(7.0)))
                                     : 0.0;
   }
