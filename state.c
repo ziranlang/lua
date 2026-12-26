@@ -14,6 +14,11 @@ static zx_value lua_type_name(zx_value value) {
   case ZXV_STRING:
     return zxv_string("string");
   case ZXV_ARRAY:
+    return zxv_length(value) == 1 &&
+                   zxv_same(zxv_get(value, zxv_string("[[ziran/lua:proxy]]")),
+                            zxv_boolean(1))
+               ? zxv_string("userdata")
+               : zxv_string("table");
   case ZXV_OBJECT:
   case ZXV_TABLE:
     return zxv_string("table");

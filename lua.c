@@ -1872,7 +1872,9 @@ static zx_value compare_entry(zx_value op_value, zx_value a, zx_value b) {
       equal = zxv_same(a, b);
       if (!equal && (type == T_ARRAY || type == T_TABLE || type == T_USERDATA)) {
         int kind = type_of(a);
-        if ((kind == T_TABLE || kind == T_USERDATA) && kind == type_of(b)) {
+        if ((kind == T_TABLE || kind == T_USERDATA ||
+             (lua_is_proxy(a) && lua_is_proxy(b))) &&
+            kind == type_of(b)) {
           equal = equal_metamethod(a, b);
         }
       }

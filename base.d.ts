@@ -37,6 +37,8 @@ export declare function getfenv(...args: any[]): any;
 
 export declare function gcinfo(...args: any[]): any;
 
+export declare function newproxy(...args: any[]): any;
+
 export declare function error(...args: any[]): any;
 
 export declare function collectgarbage(...args: any[]): any;

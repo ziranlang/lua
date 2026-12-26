@@ -3,8 +3,7 @@
  * tostring, type, unpack and error. tonumber converts through the same exact
  * strtod rules as arithmetic coercion. Linked only into programs that can
  * reach one of these globals. Error position prefixes, protected handlers, and
- * environment and collection controls live here. newproxy and the chunk loaders
- * follow once the engine can finalize objects and link images. */
+ * environment and collection controls live here. Chunk loaders need runtime linking. */
 #include <stdint.h>
 #include <zx.h>
 #include "library.h"
@@ -570,6 +569,69 @@ static zx_value base_ipairs(zx_value table) {
 static double base_gc_pause = 200.0, base_gc_stepmul = 200.0;
 static int base_gc_running = 1;
 
+/* Weak handles let the ZX collector decide reachability. Keep the state
+ * separately so a finalizer can retain its userdata without running twice. */
+static zx_value proxy_records;
+
+static zx_value weak_handle(zx_value value) {
+  zx_value constructor = zxv_builtin(109);
+  return zxv_construct(constructor, zxv_list(value), constructor);
+}
+
+static zx_value proxy_object(zx_value state) {
+  zx_value proxy = zxv_list(state);
+  zxv_set(proxy, zxv_string("[[ziran/lua:proxy]]"), zxv_boolean(1));
+  return proxy;
+}
+
+static zx_value base_newproxy(zx_value context, zx_value arguments) {
+  (void)context;
+  zx_value option = library_argument(arguments, list_of(arguments), 0);
+  zx_value meta = undefined();
+  if (is_kind(option, T_BOOLEAN)) {
+    if (zxv_truth(option)) {
+      meta = zxv_table_new(zxv_number(0), zxv_number(2));
+    }
+  } else if (!base_nil(option)) {
+    meta = lua_is_proxy(option) ? zxv_value_meta(option) : undefined();
+    if (!lua_is_table(meta)) {
+      return library_argument_error(0, "newproxy", "boolean or proxy expected");
+    }
+  }
+  zx_value state = zxv_list(meta);
+  zx_value proxy = proxy_object(state);
+  if (!is_kind(proxy_records, T_ARRAY)) {
+    proxy_records = zxv_array();
+  }
+  lua_store(proxy_records, zxv_length(proxy_records),
+            zxv_list(weak_handle(proxy), state));
+  return proxy;
+}
+
+static void finalize_proxies(void) {
+  if (!is_kind(proxy_records, T_ARRAY)) {
+    return;
+  }
+  zx_value pending = zxv_array(), live = zxv_array();
+  unsigned count = (unsigned)zxv_length(proxy_records);
+  for (unsigned i = 0; i < count; i++) {
+    zx_value record = lua_slot(proxy_records, i);
+    if (is_nothing(zxv_method0(lua_slot(record, 0), "deref"))) {
+      lua_store(pending, zxv_length(pending), lua_slot(record, 1));
+    } else {
+      lua_store(live, zxv_length(live), record);
+    }
+  }
+  proxy_records = live;
+  for (unsigned i = (unsigned)zxv_length(pending); i > 0; i--) {
+    zx_value state = lua_slot(pending, i - 1);
+    zx_value handler = zxv_table_get(lua_slot(state, 0), library_text("__gc"));
+    if (!base_nil(handler)) {
+      zxv_call1(handler, proxy_object(state));
+    }
+  }
+}
+
 /* collectgarbage([option [, value]]), with LuaJIT 2.1's options and result
  * types: an integer for stop, restart, collect, setpause and setstepmul, the
  * heap estimate in KiB for count, a boolean for step and isrunning. */
@@ -593,6 +655,7 @@ static zx_value base_collectgarbage(zx_value context, zx_value arguments) {
   }
   if (!strcmp(name, "collect") || !strcmp(name, "step")) {
     zxv_gc_collect();
+    finalize_proxies();
     return name[0] == 's' ? zxv_boolean(1) : zxv_number(0.0);
   }
   if (!strcmp(name, "stop") || !strcmp(name, "restart")) {
@@ -981,6 +1044,7 @@ static void zx_module_init(void) {
   zxv_export("assert", zxv_bind(base_assert, undefined()));
   zxv_export("collectgarbage", zxv_bind(base_collectgarbage, undefined()));
   zxv_export("error", zxv_bind(base_error, undefined()));
+  zxv_export("newproxy", zxv_bind(base_newproxy, undefined()));
   zxv_export("gcinfo", zxv_bind(base_gcinfo, undefined()));
   zxv_export("getfenv", zxv_bind(base_getfenv, undefined()));
   zxv_export("getmetatable", zxv_callback(base_getmetatable));

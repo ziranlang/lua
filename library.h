@@ -88,7 +88,7 @@ enum { FOREIGN_NONE, FOREIGN_LIST, FOREIGN_RECORD, FOREIGN_VIEW };
 static int library_foreign(zx_value value) {
   switch (type_of(value)) {
   case T_ARRAY:
-    return zxv_is_pack(value) ? FOREIGN_NONE : FOREIGN_LIST;
+    return zxv_is_pack(value) || lua_is_proxy(value) ? FOREIGN_NONE : FOREIGN_LIST;
   case T_OBJECT:
     return FOREIGN_RECORD;
   case T_USERDATA:

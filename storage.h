@@ -16,6 +16,12 @@ enum { LUA_STORAGE_BRAND = 1515736149, LUA_STORAGE_TABLE = 1 };
   ((int)zxv_value_type(value) == T_ARRAY && zxv_length(value) == 5.0 &&                \
    zxv_same(lua_slot(value, 0), zxv_number(LUA_STORAGE_BRAND)))
 
+/* A proxy is opaque to Lua. Its state carries the per-object metatable. */
+static int lua_is_proxy(zx_value value) {
+  return (int)zxv_value_type(value) == T_ARRAY && zxv_length(value) == 1 &&
+         zxv_same(zxv_get(value, zxv_string("[[ziran/lua:proxy]]")), zxv_boolean(1));
+}
+
 static int lua_value_type(zx_value value) {
   return lua_is_table(value) ? T_TABLE : (int)zxv_value_type(value);
 }
@@ -279,6 +285,9 @@ static zx_value lua_table_entry(zx_value table, zx_value key) {
 }
 
 static zx_value lua_value_meta(zx_value value) {
+  if (lua_is_proxy(value)) {
+    return lua_slot(lua_slot(value, 0), 0);
+  }
   if (lua_is_table(value)) {
     return lua_slot(value, 4);
   }
@@ -295,6 +304,10 @@ static zx_value lua_value_meta(zx_value value) {
 }
 
 static void lua_value_set_meta(zx_value value, zx_value meta) {
+  if (lua_is_proxy(value)) {
+    lua_store(lua_slot(value, 0), 0, meta);
+    return;
+  }
   if (lua_is_table(value)) {
     lua_store(value, 4, meta);
     return;
@@ -437,7 +450,7 @@ static zx_value lua_literal_bytes(zx_value value) {
 
 static zx_value lua_sequence_length(zx_value value) {
   int type = lua_value_type(value);
-  if (type == T_ARRAY && !lua_is_pack(value)) {
+  if (type == T_ARRAY && !lua_is_pack(value) && !lua_is_proxy(value)) {
     return zxv_number(zxv_length(value));
   }
   if (type == T_USERDATA) {

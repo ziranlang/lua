@@ -123,6 +123,10 @@ given. `getfenv` and `setfenv` take a function or a stack level counted by
 change. Library errors, argument errors included, carry the position of the
 Lua function that called the library function, as `luaL_error` gives them;
 `assert` positions a string or number message the same way.
+`newproxy` makes opaque userdata with private or shared metatables. Explicit
+collection checks ZX weak handles and runs unreachable proxies’ `__gc` handlers
+in reverse creation order. The handler receives the retained state in a new
+wrapper. Automatic collection and shutdown do not dispatch these handlers.
 `collectgarbage` takes LuaJIT 2.1's options and result types over the
 engine's collector controls: `count` is its heap estimate in KiB, `step`
 runs a full collection and reports true, and `stop` and `restart` turn
