@@ -334,6 +334,43 @@ static zx_value debug_setupvalue(zx_value context, zx_value arguments) {
   return debug_upvalue(arguments, 1);
 }
 
+/* The environment is an implementation capture, never a Lua upvalue. */
+static double checked_capture(zx_value arguments, List list, unsigned at,
+                              const char *name, zx_value function) {
+  if (!is_kind(function, T_FUNCTION)) {
+    library_type_error(arguments, list, at, name, zxv_string("function"));
+  }
+  if (!level_lua_function(function) && !strcmp(name, "upvaluejoin")) {
+    library_argument_error(at, name, "Lua function expected");
+  }
+  double index = debug_integer(arguments, list, at + 1, name);
+  if (index < 1 || index > debug_upvalues(function)) {
+    library_argument_error(at + 1, name, "index out of range");
+  }
+  return debug_upvalue_capture(function, index);
+}
+
+static zx_value debug_upvalueid(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value fn = library_argument(arguments, list, 0);
+  double index = checked_capture(arguments, list, 0, "upvalueid", fn);
+  return zxv_capture_cell(fn, index);
+}
+
+static zx_value debug_upvaluejoin(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value fn = library_argument(arguments, list, 0);
+  double index = checked_capture(arguments, list, 0, "upvaluejoin", fn);
+  zx_value source = library_argument(arguments, list, 2);
+  double from = checked_capture(arguments, list, 2, "upvaluejoin", source);
+  if (!zxv_join_capture(fn, index, source, from)) {
+    return library_argument_error(3, "upvaluejoin", "index out of range");
+  }
+  return library_none();
+}
+
 /* Environments and metatables -------------------------------------------------*/
 
 /* Objects that have an environment besides Lua functions. */
@@ -508,6 +545,7 @@ static const LuaLibraryEntry debug_functions[] = {
     {"getregistry", debug_getregistry},   {"getupvalue", debug_getupvalue},
     {"setfenv", debug_setfenv},           {"setlocal", debug_setlocal},
     {"setmetatable", debug_setmetatable}, {"setupvalue", debug_setupvalue},
+    {"upvalueid", debug_upvalueid},       {"upvaluejoin", debug_upvaluejoin},
     {"traceback", debug_traceback},
 };
 

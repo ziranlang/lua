@@ -24,6 +24,8 @@ static zx_value lua_type_name(zx_value value) {
     return zxv_string("table");
   case ZXV_FUNCTION:
     return zxv_string("function");
+  case ZXV_CELL:
+    return zxv_string("userdata");
   case ZXV_USERDATA: {
     zx_value name = zxv_userdata_class(value);
     return zxv_same(name, zxv_string("fiber")) ? zxv_string("thread") : name;

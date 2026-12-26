@@ -207,7 +207,7 @@ entry frames and the C helpers a library function calls never count, so
 `pcall(getfenv, 1)` sees pcall as level 1, as LuaJIT does. Positions,
 environments and locals are read through the same walk.
 
-`debug` holds getinfo, traceback, getlocal, setlocal, getupvalue,
+`debug` holds getinfo, traceback, getlocal, setlocal, getupvalue, upvalueid, upvaluejoin,
 setupvalue, getfenv, setfenv, getmetatable, setmetatable and getregistry,
 as LuaJIT 2.1 defines them. Function names come from the calling
 instruction in Lua, which ZX frames do not record, so getinfo leaves name

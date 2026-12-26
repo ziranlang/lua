@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `debug.upvalueid` identifies shared variables and `debug.upvaluejoin` redirects a closure to another variable.
 - Explicit collection drops unreachable weak keys and values while keeping strings and live references.
 - `newproxy` supports shared metatables, `__len` and finalization during `collectgarbage`.
 - `debug.sethook` and `debug.gethook` track Lua function calls, returns and line events.
