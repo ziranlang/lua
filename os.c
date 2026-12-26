@@ -133,18 +133,18 @@ static double os_local_offset(double seconds) {
   return os_local(seconds, &t) ? t.offset : 0.0;
 }
 
-static void os_fill_derived(OsTime *t) {
-  double days = ziran_days_from_civil(t->year, t->month, (double)t->day);
+static void os_fill_derived(OsTime *t, double days) {
   t->weekday = ziran_days_weekday(days);
   t->yearday = (int)(days - ziran_days_from_civil(t->year, 1, 1.0));
 }
 
 /* gmtime or localtime of whole seconds; 0 when C cannot represent it. */
 static int os_breakdown(double seconds, int utc, OsTime *t) {
+  double days;
   if (utc) {
     /* The quotient can round across a day boundary beyond 2^53; the exact
        remainder settles the day. */
-    double days = floor(seconds / 86400.0);
+    days = floor(seconds / 86400.0);
     double remainder = seconds - days * 86400.0;
     if (remainder < 0) {
       days -= 1.0;
@@ -167,7 +167,10 @@ static int os_breakdown(double seconds, int utc, OsTime *t) {
   if (!(t->year - 1900.0 >= -2147483648.0 && t->year - 1900.0 <= 2147483647.0)) {
     return 0;
   }
-  os_fill_derived(t);
+  if (!utc) {
+    days = ziran_days_from_civil(t->year, t->month, (double)t->day);
+  }
+  os_fill_derived(t, days);
   return 1;
 }
 
@@ -178,9 +181,43 @@ static int os_breakdown(double seconds, int utc, OsTime *t) {
  * time is out of range. */
 static double os_guess_offset;
 
+/* Within the positive signed time_t range, the engine's local-time primitive
+ * and host.localtime read the same zone. Without an explicit daylight flag
+ * only the offset matters. Convert minutes back to integral seconds, including
+ * historical zones with sub-minute offsets. Keep the same offset history and
+ * six-step limit as the wide calendar path. */
+static double os_resolve_wall(double wall) {
+  double instant = wall - os_guess_offset;
+  for (int step = 0; step < 6; step++) {
+    zx_value local = zxv_local_time(instant);
+    double minutes = zxv_as_number(zxv_get(local, zxv_string("offset")));
+    double next = wall + floor(minutes * 60.0 + 0.5);
+    if (next == instant) {
+      break;
+    }
+    instant = next;
+  }
+  os_guess_offset = wall - instant;
+  return instant;
+}
+
+/* The compiler proves integer civil fields, normal clock components and
+ * years 1971..2037. Even with offset corrections the sum fits a signed
+ * 32-bit time_t and can never be the failure sentinel -1. */
+static zx_value os_civil_time(zx_value year, zx_value month, zx_value day,
+                              zx_value hour, zx_value minute, zx_value second) {
+  double m = zxv_as_number(month);
+  if (!(m >= 1 && m <= 12)) {
+    return undefined();
+  }
+  double days = ziran_days_from_civil(zxv_as_number(year), (int)m, zxv_as_number(day));
+  double wall = days * 86400.0 + zxv_as_number(hour) * 3600.0 +
+                zxv_as_number(minute) * 60.0 + zxv_as_number(second);
+  return zxv_number(os_resolve_wall(wall));
+}
+
 static int os_mktime(double year, double month, double day, double hour, double minute,
                      double second, int dst, double *out) {
-  os_init_host();
   double years = floor(month / 12.0);
   int index = (int)(month - years * 12.0);
   /* Every field is a whole int, so the days and the time of day are exact
@@ -190,6 +227,11 @@ static int os_mktime(double year, double month, double day, double hour, double 
   double days = ziran_days_from_civil(year + years, index + 1, 1.0) + day - 1.0;
   double clock_seconds = hour * 3600.0 + minute * 60.0 + second;
   double estimate = days * 86400.0 + clock_seconds;
+  if (dst < 0 && estimate >= 172800.0 && estimate < 2147483648.0 - 172800.0) {
+    *out = os_resolve_wall(estimate);
+    return 1;
+  }
+  os_init_host();
   if (!(estimate > -9e18 && estimate < 9e18) ||
       (!os_host && (!os_local_range(estimate - 172800.0) ||
                     !os_local_range(estimate + 172800.0)))) {
@@ -466,7 +508,7 @@ static void os_set(zx_value table, const char *key, zx_value value) {
 
 /* os.date([format [, time]]): "!" selects UTC, "*t" a field table; other
  * text formats each "%x" in the C locale. An unrepresentable date is nil. */
-static zx_value os_format_date(char *spec, double seconds) {
+static zx_value os_format_date(char *spec, double seconds, int text) {
   if (!spec) {
     return fail("not enough memory", "", "", "");
   }
@@ -504,7 +546,9 @@ static zx_value os_format_date(char *spec, double seconds) {
     }
   }
   out[at] = 0;
-  zx_value result = library_bytes(out, at);
+  /* Scalar formats are validated UTF-8 with no zone-name insertion. All
+   * other directives write ASCII or copy the original bytes unchanged. */
+  zx_value result = text ? zxv_string_from_utf8(out, at) : library_bytes(out, at);
   free(out);
   free(spec);
   return result;
@@ -547,7 +591,7 @@ static zx_value os_date(zx_value context, zx_value arguments) {
     }
     return table;
   }
-  return os_format_date(spec, seconds);
+  return os_format_date(spec, seconds, 0);
 }
 
 /* Private scalar chunks have no global table. Use the same calendar and
@@ -555,7 +599,29 @@ static zx_value os_date(zx_value context, zx_value arguments) {
 static zx_value os_scalar_date(zx_value format, zx_value timestamp) {
   double seconds =
       is_nothing(timestamp) ? os_now() : (double)os_truncate(zxv_as_number(timestamp));
-  return zxv_as_text(os_format_date(zxv_utf8(format), seconds));
+  return os_format_date(zxv_utf8(format), seconds, 1);
+}
+
+/* A zone abbreviation is host data and may contain non-UTF-8 bytes. */
+static zx_value os_zone_date(zx_value format, zx_value timestamp) {
+  double seconds =
+      is_nothing(timestamp) ? os_now() : (double)os_truncate(zxv_as_number(timestamp));
+  return zxv_as_text(os_format_date(zxv_utf8(format), seconds, 0));
+}
+
+/* type(os.date(...)) needs success or nil, not the rendered bytes. The
+ * frontend excludes %s, whose local-time search updates os_guess_offset. */
+static zx_value os_date_type(zx_value utc, zx_value timestamp) {
+  double seconds =
+      is_nothing(timestamp) ? os_now() : (double)os_truncate(zxv_as_number(timestamp));
+  /* Both UTC and local conversions are representable well inside the
+   * positive 32-bit time_t range, regardless of the local offset. */
+  if (seconds >= 172800.0 && seconds < 2147483648.0 - 172800.0) {
+    return zxv_string("string");
+  }
+  OsTime t;
+  return os_breakdown(seconds, zxv_truth(utc), &t) ? zxv_string("string")
+                                                   : zxv_string("nil");
 }
 
 /* Project only a non-escaping numeric calendar field. A failed conversion
@@ -849,6 +915,9 @@ static void zx_module_init(void) {
   zxv_export("open", zxv_bind(os_open, undefined()));
   zxv_export("prepare", zxv_bind(os_prepare, undefined()));
   zxv_export("install", zxv_bind(os_install, undefined()));
+  zxv_export("civilTime", zxv_callback(os_civil_time));
+  zxv_export("zoneDate", zxv_callback(os_zone_date));
+  zxv_export("dateType", zxv_callback(os_date_type));
   zxv_export("scalarTime", zxv_callback(os_scalar_time));
   zxv_export("scalarDate", zxv_callback(os_scalar_date));
   zxv_export("dateField", zxv_callback(os_date_field));

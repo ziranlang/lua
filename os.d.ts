@@ -31,6 +31,12 @@ export declare function scalarDate(...args: any[]): any;
 
 export declare function scalarTime(...args: any[]): any;
 
+export declare function dateType(...args: any[]): any;
+
+export declare function zoneDate(...args: any[]): any;
+
+export declare function civilTime(...args: any[]): any;
+
 export declare function install(...args: any[]): any;
 
 export declare function prepare(...args: any[]): any;
