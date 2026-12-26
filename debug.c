@@ -5,9 +5,8 @@
  * functions and library functions as levels.h decides. Function names come
  * from the calling instruction in Lua, which ZX frames do not record, so
  * getinfo leaves name and namewhat empty and tracebacks describe functions
- * by where they were defined, as Lua does for an unnamed function. Hooks and
- * debug.debug are not provided yet: they need instrumentation events and
- * runtime chunk compilation. */
+ * by where they were defined, as Lua does for an unnamed function. debug.debug
+ * requires runtime chunk compilation. */
 #include <zx.h>
 #include "library.h"
 
@@ -409,9 +408,101 @@ static zx_value debug_getregistry(zx_value context, zx_value arguments) {
   return debug_registry;
 }
 
+/* LuaJIT shares its hook across coroutines in a state. Suppress nested
+ * events even when a hook invokes another Lua function or raises. */
+static zx_value hook_function;
+static int hook_call, hook_return, hook_line, hook_busy, hook_count, hook_left;
+
+static zx_value debug_sethook(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  unsigned index = 0;
+  zx_value fn = library_argument(arguments, list, index);
+  if (is_kind(fn, T_USERDATA) &&
+      zxv_same(zxv_userdata_class(fn), zxv_string("fiber"))) {
+    index++;
+    fn = library_argument(arguments, list, index);
+  }
+  if (library_is_nil(fn)) {
+    hook_function = undefined();
+    hook_call = hook_return = hook_line = hook_count = hook_left = 0;
+  } else {
+    if (!is_kind(fn, T_FUNCTION)) {
+      return library_type_error(arguments, list, index, "sethook",
+                                zxv_string("function"));
+    }
+    int count = library_is_nil(library_argument(arguments, list, index + 2))
+                    ? 0
+                    : (int)debug_integer(arguments, list, index + 2, "sethook");
+    char *mask = debug_bytes(arguments, list, index + 1, NULL, "sethook");
+    hook_function = fn;
+    hook_call = debug_has(mask, 'c');
+    hook_return = debug_has(mask, 'r');
+    hook_line = debug_has(mask, 'l');
+    hook_count = hook_left = count;
+    free(mask);
+  }
+  return library_none();
+}
+
+static zx_value debug_gethook(zx_value context, zx_value arguments) {
+  (void)context;
+  (void)arguments;
+  char mask[4];
+  unsigned n = 0;
+  if (hook_call) {
+    mask[n++] = 'c';
+  }
+  if (hook_return) {
+    mask[n++] = 'r';
+  }
+  if (hook_line) {
+    mask[n++] = 'l';
+  }
+  mask[n] = 0;
+  zx_value items[] = {hook_function, library_text(mask), zxv_number(hook_count)};
+  return library_values(items, 3);
+}
+
+static zx_value hook_body(zx_value event, zx_value arguments) {
+  (void)arguments;
+  double code = zxv_as_number(event);
+  const char *name = code > 0     ? "line"
+                     : code == 0  ? "call"
+                     : code == -1 ? "return"
+                                  : "count";
+  return zxv_call2(hook_function, library_text(name), code > 0 ? event : undefined());
+}
+
+static void hook_dispatch(zx_value event) {
+  hook_busy = 1;
+  zx_value result = zxv_protect(zxv_bind(hook_body, event));
+  hook_busy = 0;
+  if (!zxv_truth(lua_slot(result, 0))) {
+    zxv_throw(lua_slot(result, 1));
+  }
+}
+
+/* Positive events are source lines. Count at Lua execution points, independent
+ * of the number of backend instructions used to implement each statement. */
+static zx_value debug_event(zx_value event) {
+  if (!hook_busy && !is_nothing(hook_function)) {
+    double code = zxv_as_number(event);
+    if (code > 0 && hook_count > 0 && --hook_left == 0) {
+      hook_left = hook_count;
+      hook_dispatch(zxv_number(-2));
+    }
+    if (code > 0 ? hook_line : code == 0 ? hook_call : hook_return) {
+      hook_dispatch(event);
+    }
+  }
+  return undefined();
+}
+
 /* Opening -----------------------------------------------------------------------*/
 
 static const LuaLibraryEntry debug_functions[] = {
+    {"gethook", debug_gethook},           {"sethook", debug_sethook},
     {"getfenv", debug_getfenv},           {"getinfo", debug_getinfo},
     {"getlocal", debug_getlocal},         {"getmetatable", debug_getmetatable},
     {"getregistry", debug_getregistry},   {"getupvalue", debug_getupvalue},
@@ -429,6 +520,7 @@ static zx_value debug_open(zx_value context, zx_value arguments) {
     return undefined();
   }
   debug_globals = environment;
+  hook_function = undefined();
   debug_environments = zxv_table_new(zxv_number(0.0), zxv_number(4.0));
   debug_registry = zxv_table_new(zxv_number(0.0), zxv_number(4.0));
   zx_value package = zxv_table_get(environment, key_of(zxv_string("package")));
@@ -450,5 +542,6 @@ static zx_value debug_open(zx_value context, zx_value arguments) {
 }
 
 static void zx_module_init(void) {
+  zxv_export("event", zxv_callback(debug_event));
   zxv_export("open", zxv_bind(debug_open, undefined()));
 }

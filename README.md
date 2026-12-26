@@ -207,7 +207,10 @@ instruction in Lua, which ZX frames do not record, so getinfo leaves name
 and namewhat empty and tracebacks describe a function by where it was
 defined and a C function as `[C]: ?`, as Lua does for an unnamed call. The
 registry holds the package library's loaded and preload tables, so debug
-opens after package. Hooks and `debug.debug` are not provided yet.
+opens after package. `debug.sethook` and `debug.gethook` observe Lua function
+calls, returns and source lines. Counts use source line events, so they differ
+from LuaJIT instruction counts. Calls inside a hook do not reenter it.
+`debug.debug` still requires runtime compilation.
 
 ## Number parsing
 
