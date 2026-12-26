@@ -26,8 +26,9 @@ static zx_value chunk_library(void) {
 static zx_value base_compile(zx_value source, zx_value name, zx_value mode,
                              zx_value env) {
   if (!library_is_nil(mode)) {
+    int kind = zxv_length(source) && zxv_char_code(source, 0) == 27 ? 'b' : 't';
     unsigned i = 0;
-    while (i < zxv_length(mode) && zxv_char_code(mode, i) != 't') {
+    while (i < zxv_length(mode) && zxv_char_code(mode, i) != kind) {
       i++;
     }
     if (i == zxv_length(mode)) {

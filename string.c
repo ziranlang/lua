@@ -680,6 +680,20 @@ static void format_quoted(Buffer *out, const char *data, unsigned length) {
   buffer_add(out, "\"", 1);
 }
 
+static zx_value string_dump(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value fn = library_argument(arguments, list, 0);
+  if (!is_kind(fn, T_FUNCTION)) {
+    return library_type_error(arguments, list, 0, "dump", zxv_string("function"));
+  }
+  zx_value bytes = zxv_get(fn, zxv_string("@lua.dump"));
+  if (!is_kind(bytes, T_STRING)) {
+    return library_error("unable to dump given function");
+  }
+  return zxv_as_bytes(bytes);
+}
+
 static zx_value string_format(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
@@ -1312,6 +1326,7 @@ static zx_value string_open(zx_value context, zx_value arguments) {
   string_add(arguments, "byte", zxv_callback(string_byte));
   string_add(arguments, "char", zxv_callback(string_char));
   string_add(arguments, "find", zxv_callback(string_find));
+  string_add(arguments, "dump", library_function("dump", string_dump));
   string_add(arguments, "format", library_function("format", string_format));
   string_add(arguments, "gmatch", library_function("gmatch", string_gmatch));
   string_add(arguments, "gsub", library_function("gsub", string_gsub));
@@ -1332,6 +1347,7 @@ static void zx_module_init(void) {
   zxv_export("byte", zxv_callback(string_byte));
   zxv_export("char", zxv_callback(string_char));
   zxv_export("find", zxv_callback(string_find));
+  zxv_export("dump", zxv_bind(string_dump, undefined()));
   zxv_export("format", zxv_bind(string_format, undefined()));
   zxv_export("gmatch", zxv_bind(string_gmatch, undefined()));
   zxv_export("gsub", zxv_bind(string_gsub, undefined()));

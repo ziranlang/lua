@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `string.dump` saves Lua functions for reloading in Ziran, including varargs and nested closures.
+
 - Load Lua source from strings, readers, files and `package.path`, and run commands in `debug.debug`.
 
 - `debug.upvalueid` identifies shared variables and `debug.upvaluejoin` redirects a closure to another variable.

@@ -77,6 +77,11 @@ lowering used for files, then links successful chunks against the same Lua
 operations and supplies the caller's environment. Failed parses leave the
 running program unchanged. `loadfile` and `dofile` read through host streams.
 
+`string.dump` returns a versioned Ziran binary token stream. Reloading uses
+the Lua parser and compiler and initializes captured variables to nil. The
+format omits comments, source positions and captured values. It is specific
+to Ziran and cannot exchange bytecode with PUC Lua or LuaJIT.
+
 `base` holds the base library functions the adapter owns, so far
 `tonumber`. `bit` is LuaJIT's bit library. Arguments convert like `tonumber` and then
 to 32 bits as LuaJIT does: rounding to the nearest integer, ties to even,
