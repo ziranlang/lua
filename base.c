@@ -3,7 +3,7 @@
  * tostring, type, unpack and error. tonumber converts through the same exact
  * strtod rules as arithmetic coercion. Linked only into programs that can
  * reach one of these globals. Error position prefixes, protected handlers, and
- * environment and collection controls live here. Chunk loaders need runtime linking. */
+ * environment and collection controls live here. */
 #include <stdint.h>
 #include <zx.h>
 #include "library.h"
@@ -1105,7 +1105,13 @@ static zx_value base_globals_entry(zx_value context, zx_value arguments) {
   return base_globals;
 }
 
+#include "load.h"
+
 static void zx_module_init(void) {
+  zxv_export("load", zxv_bind(base_load, zxv_number(1)));
+  zxv_export("loadstring", zxv_bind(base_load, zxv_number(0)));
+  zxv_export("loadfile", zxv_bind(base_loadfile, undefined()));
+  zxv_export("dofile", zxv_bind(base_dofile, undefined()));
   zxv_export("globals", zxv_bind(base_globals_entry, undefined()));
   zxv_export("install", zxv_bind(base_install, undefined()));
   zxv_export("_VERSION", library_text("Lua 5.1"));

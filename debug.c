@@ -536,6 +536,43 @@ static zx_value debug_event(zx_value event) {
   return undefined();
 }
 
+/* The interactive console reads a line at a time, sharing the Lua globals
+ * but protecting each command independently. */
+static zx_value debug_console(zx_value context, zx_value arguments) {
+  (void)context;
+  (void)arguments;
+  zx_value stream = zxv_native("host.stream");
+  zx_value input = zxv_call1(stream, zxv_number(0));
+  zx_value output = zxv_call1(stream, zxv_number(2));
+  zx_value write = zxv_native("host.fwrite");
+  zx_value read = zxv_native("host.fgets");
+  zx_value load = zx_import("./base.c", "loadstring");
+  for (;;) {
+    zxv_call2(write, output, library_text("lua_debug> "));
+    zx_value line = zxv_call2(read, input, zxv_boolean(0));
+    if (!is_kind(line, T_STRING) || zxv_same(line, library_text("cont"))) {
+      break;
+    }
+    zx_value loaded = zxv_call2(load, line, library_text("=(debug command)"));
+    zx_value message = undefined();
+    if (library_is_nil(first(loaded))) {
+      message = lua_slot(loaded, 1);
+    } else {
+      zx_value outcome = zxv_protect(loaded);
+      if (!zxv_truth(lua_slot(outcome, 0))) {
+        message = library_caught(lua_slot(outcome, 1));
+      }
+    }
+    if (!library_is_nil(message)) {
+      if (!is_kind(message, T_STRING)) {
+        message = library_text("(error object is not a string)");
+      }
+      zxv_call2(write, output, zxv_concat(message, library_text("\n")));
+    }
+  }
+  return library_none();
+}
+
 /* Opening -----------------------------------------------------------------------*/
 
 static const LuaLibraryEntry debug_functions[] = {
@@ -546,7 +583,7 @@ static const LuaLibraryEntry debug_functions[] = {
     {"setfenv", debug_setfenv},           {"setlocal", debug_setlocal},
     {"setmetatable", debug_setmetatable}, {"setupvalue", debug_setupvalue},
     {"upvalueid", debug_upvalueid},       {"upvaluejoin", debug_upvaluejoin},
-    {"traceback", debug_traceback},
+    {"traceback", debug_traceback},       {"debug", debug_console},
 };
 
 /* The registry holds the package library's loaded and preload tables under

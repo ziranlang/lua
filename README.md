@@ -71,9 +71,11 @@ global at run time links every family: through `_G`, `getfenv`,
 `debug`, or a `require` that does not resolve at build time. Each family
 exports `open`, which the chunk prologue calls after the math family. It
 binds the family once per state with raw stores into the globals and
-`package.loaded`, and leaves provided environments unchanged. `load`,
-`loadstring`, `loadfile`, `dofile` and `string.dump` are not available in
-0.12.0, so Lua files found on `package.path` cannot be loaded at run time.
+`package.loaded`, and leaves provided environments unchanged. `load` and
+`loadstring` use the SDK Lua compiler package. It reuses the parser and
+lowering used for files, then links successful chunks against the same Lua
+operations and supplies the caller's environment. Failed parses leave the
+running program unchanged. `loadfile` and `dofile` read through host streams.
 
 `base` holds the base library functions the adapter owns, so far
 `tonumber`. `bit` is LuaJIT's bit library. Arguments convert like `tonumber` and then
@@ -190,8 +192,8 @@ are `0x8000000000000073`. Errors go through `error` at level 2, positioned
 at a Lua caller, while a searcher that `require` called raises at level 0
 with no position, as in LuaJIT. Paths come from `LUA_PATH` and `LUA_CPATH`,
 where `;;` stands for LuaJIT's defaults under `/usr/local`, and files are
-tested with `host.fopen`. Lua files found on `path` would load through the
-base library's `loadfile`, which is not available in 0.12.0. No loader
+tested with `host.fopen`. Lua files found on `path` load through the
+base library's `loadfile`. No loader
 implements the Lua 5.1 C module ABI: a C library found on `cpath` is a load
 error and `loadlib` returns nil, a message and `"absent"`. A guest keeps the
 preload searcher, empty paths and `seeall`. `module` registers its table
@@ -217,7 +219,7 @@ registry holds the package library's loaded and preload tables, so debug
 opens after package. `debug.sethook` and `debug.gethook` observe Lua function
 calls, returns and source lines. Counts use source line events, so they differ
 from LuaJIT instruction counts. Calls inside a hook do not reenter it.
-`debug.debug` still requires runtime compilation.
+`debug.debug` executes commands from standard input until EOF or `cont`.
 
 ## Number parsing
 
