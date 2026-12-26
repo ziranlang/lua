@@ -80,6 +80,34 @@ static zx_value table_call2(zx_value function, zx_value a, zx_value b) {
   return zxv_call(zx_import("./lua.c", "call"), zxv_array_from(items, 4));
 }
 
+/* Move raw slots, including holes. Only a rightward overlap needs a
+ * backwards traversal. Keep the span wider than LuaJIT's signed indices. */
+static zx_value table_move(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value source = table_argument(arguments, list, 0, "move");
+  long long start = table_integer(arguments, list, 1, "move");
+  long long end = table_integer(arguments, list, 2, "move");
+  long long target = table_integer(arguments, list, 3, "move");
+  zx_value destination = library_is_nil(library_argument(arguments, list, 4))
+                             ? source
+                             : table_argument(arguments, list, 4, "move");
+  long long count = end - start + 1;
+  if (count > 2147483647LL) {
+    return library_argument_error(2, "move", "too many elements to move");
+  }
+  if (target + count - 1 > 2147483647LL) {
+    return library_argument_error(3, "move", "destination wrap around");
+  }
+  int backwards = zxv_same(source, destination) && start < target && target <= end;
+  for (long long i = 0; i < count; i++) {
+    long long offset = backwards ? count - i - 1 : i;
+    table_store(destination, (double)(target + offset),
+                table_item(source, (double)(start + offset)));
+  }
+  return destination;
+}
+
 /* insert and remove ----------------------------------------------------------*/
 
 /* insert into the foreign list itself, which keeps no holes. */
@@ -729,6 +757,7 @@ static zx_value table_open(zx_value context, zx_value arguments) {
   table_add(arguments, "getn", library_function("getn", table_getn));
   table_add(arguments, "insert", zxv_callback(table_insert));
   table_add(arguments, "maxn", library_function("maxn", table_maxn));
+  table_add(arguments, "move", library_function("move", table_move));
   table_add(arguments, "remove", zxv_callback(table_remove));
   table_add(arguments, "setn", library_function("setn", table_setn));
   table_add(arguments, "sort", zxv_callback(table_sort));
@@ -747,6 +776,7 @@ static void zx_module_init(void) {
   zxv_export("getn", zxv_bind(table_getn, undefined()));
   zxv_export("insert", zxv_callback(table_insert));
   zxv_export("maxn", zxv_bind(table_maxn, undefined()));
+  zxv_export("move", zxv_bind(table_move, undefined()));
   zxv_export("remove", zxv_callback(table_remove));
   zxv_export("setn", zxv_bind(table_setn, undefined()));
   zxv_export("sort", zxv_callback(table_sort));

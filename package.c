@@ -648,6 +648,47 @@ static zx_value package_base(zx_value environment, const char *name) {
   return zxv_table_get(environment, key_of(zxv_string(name)));
 }
 
+/* LuaJIT exposes these two table functions only after their preload
+ * loaders run. They use the same storage and capacity hints as literals. */
+static zx_value package_table_new(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  double n = library_check_number(arguments, list, 0, "new");
+  double h = library_check_number(arguments, list, 1, "new");
+  return zxv_table_new(zxv_number(n > 0 ? floor(n) : 0),
+                       zxv_number(h > 0 ? floor(h) : 0));
+}
+
+static zx_value package_table_clear(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value table = library_argument(arguments, list, 0);
+  if (!lua_is_table(table)) {
+    return library_type_error(arguments, list, 0, "clear", zxv_string("table"));
+  }
+  /* Preserve aliases, metatable and allocated capacity. */
+  for (unsigned i = 1; i <= 3; i++) {
+    zx_value span = lua_slot(table, i);
+    unsigned length = (unsigned)zxv_length(span);
+    for (unsigned j = 0; j < length; j++) {
+      lua_store(span, j, undefined());
+    }
+  }
+  return library_none();
+}
+
+static zx_value package_table_loader(zx_value context, zx_value arguments) {
+  (void)arguments;
+  int clear = zxv_truth(context);
+  zx_value fn = clear ? library_function("clear", package_table_clear)
+                      : library_function("new", package_table_new);
+  zx_value table = package_base(package_globals, "table");
+  if (lua_is_table(table)) {
+    zxv_table_set(table, library_text(clear ? "clear" : "new"), fn);
+  }
+  return fn;
+}
+
 static zx_value package_open(zx_value context, zx_value arguments) {
   (void)context;
   zx_value environment = library_opening(arguments, package_bound);
@@ -700,8 +741,12 @@ static zx_value package_open(zx_value context, zx_value arguments) {
   zxv_table_set(package_table, key_of(zxv_string("config")),
                 library_text("/\n;\n?\n!\n-\n"));
   zxv_table_set(package_table, key_of(zxv_string("loaded")), package_loaded);
-  zxv_table_set(package_table, key_of(zxv_string("preload")),
-                zxv_table_new(zxv_number(0.0), zxv_number(4.0)));
+  zx_value preload = zxv_table_new(zxv_number(0.0), zxv_number(4.0));
+  zxv_table_set(preload, library_text("table.new"),
+                zxv_bind(package_table_loader, zxv_boolean(0)));
+  zxv_table_set(preload, library_text("table.clear"),
+                zxv_bind(package_table_loader, zxv_boolean(1)));
+  zxv_table_set(package_table, key_of(zxv_string("preload")), preload);
   for (unsigned i = 0; i < sizeof package_libraries / sizeof package_libraries[0];
        i++) {
     zx_value key = key_of(zxv_string(package_libraries[i]));

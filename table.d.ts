@@ -7,6 +7,8 @@ export declare function setn(...args: any[]): any;
 
 export declare function remove(...args: any[]): any;
 
+export declare function move(...args: any[]): any;
+
 export declare function maxn(...args: any[]): any;
 
 export declare function insert(...args: any[]): any;

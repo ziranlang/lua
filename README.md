@@ -138,6 +138,10 @@ The web TypeScript executor raises `SharedEngineRequired` before running the
 body; full web support awaits migration to the shared C engine. Web packages
 already using the C Wasm executor use the same operation as native hosts.
 
+LuaJIT `table.move` copies raw slots across tables or overlapping ranges.
+`require("table.new")` uses the same capacity hints as table literals.
+`require("table.clear")` clears existing storage and keeps the metatable.
+
 `table` is Lua 5.1's table library with raw reads and writes: concat,
 insert, remove, sort, maxn and the compatibility entries foreach,
 foreachi, getn and setn, plus Ziran's `array` and `torecord`, which hand Lua

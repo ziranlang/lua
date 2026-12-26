@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- LuaJIT tables support overlapping `table.move` and loading `table.new` and `table.clear` through `require`.
 - `pcall` returns the error of C code that is nested too deeply as text, too.
 - Internal text and call-site metadata helpers use direct calls without unused tail-result handling.
 - Source-line and argument labels use integer formatting, keeping floating-point formatting out of images that do not need it.
