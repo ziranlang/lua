@@ -60,6 +60,7 @@
     "LICENSE"
   ],
   "hosts": {
+    "native": "native.json",
     "include": [
       "native.h"
     ]
