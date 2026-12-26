@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Explicit collection drops unreachable weak keys and values while keeping strings and live references.
 - `newproxy` supports shared metatables, `__len` and finalization during `collectgarbage`.
 - `debug.sethook` and `debug.gethook` track Lua function calls, returns and line events.
 - LuaJIT tables support overlapping `table.move` and loading `table.new` and `table.clear` through `require`.

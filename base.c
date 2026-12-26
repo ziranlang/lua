@@ -573,11 +573,6 @@ static int base_gc_running = 1;
  * separately so a finalizer can retain its userdata without running twice. */
 static zx_value proxy_records;
 
-static zx_value weak_handle(zx_value value) {
-  zx_value constructor = zxv_builtin(109);
-  return zxv_construct(constructor, zxv_list(value), constructor);
-}
-
 static zx_value proxy_object(zx_value state) {
   zx_value proxy = zxv_list(state);
   zxv_set(proxy, zxv_string("[[ziran/lua:proxy]]"), zxv_boolean(1));
@@ -632,6 +627,77 @@ static void finalize_proxies(void) {
   }
 }
 
+/* Ordinary table operations use raw slots. At an explicit collection,
+ * exchange only collectable entries for weak handles in a separate list.
+ * Strings, numbers and booleans remain strong, as Lua 5.1 requires. */
+static void weaken_span(zx_value entries, zx_value span) {
+  unsigned length = (unsigned)zxv_length(span);
+  for (unsigned i = 0; i < length; i++) {
+    zx_value value = lua_slot(span, i);
+    int kind = (int)zxv_value_type(value);
+    if (kind == T_ARRAY || kind == T_OBJECT || kind == T_FUNCTION ||
+        kind == T_USERDATA) {
+      zx_value entry = zxv_list(span, zxv_number(i), weak_handle(value));
+      lua_store(entries, zxv_length(entries), entry);
+      lua_store(span, i, undefined());
+    }
+  }
+}
+
+static zx_value weaken_tables(void) {
+  zx_value registry = zx_import("./state.c", "weak_tables");
+  zx_value handles = lua_slot(registry, 0);
+  zx_value entries = zxv_array(), keyed = zxv_array(), live = zxv_array();
+  unsigned count = (unsigned)zxv_length(handles);
+  for (unsigned i = 0; i < count; i++) {
+    zx_value handle = lua_slot(handles, i);
+    zx_value table = zxv_method0(handle, "deref");
+    if (is_nothing(table)) {
+      continue;
+    }
+    zx_value mode = zxv_table_get(lua_slot(table, 4), library_text("__mode"));
+    if (!is_kind(mode, T_STRING)) {
+      zxv_set(table, zxv_string("[[ziran/lua:weak]]"), undefined());
+      continue;
+    }
+    lua_store(live, zxv_length(live), handle);
+    if (zxv_find(mode, library_text("k"), 0) >= 0) {
+      weaken_span(entries, lua_slot(table, 2));
+      lua_store(keyed, zxv_length(keyed), handle);
+    }
+    if (zxv_find(mode, library_text("v"), 0) >= 0) {
+      weaken_span(entries, lua_slot(table, 1));
+      weaken_span(entries, lua_slot(table, 3));
+    }
+  }
+  lua_store(registry, 0, live);
+  return zxv_list(entries, keyed);
+}
+
+static void restore_tables(zx_value work) {
+  zx_value entries = lua_slot(work, 0), keyed = lua_slot(work, 1);
+  unsigned count = (unsigned)zxv_length(entries);
+  for (unsigned i = 0; i < count; i++) {
+    zx_value entry = lua_slot(entries, i);
+    zxv_set(lua_slot(entry, 0), lua_slot(entry, 1),
+            zxv_method0(lua_slot(entry, 2), "deref"));
+  }
+  /* Removing keys can break linear probing. Reinsert surviving pairs. */
+  for (unsigned i = 0; i < (unsigned)zxv_length(keyed); i++) {
+    zx_value table = zxv_method0(lua_slot(keyed, i), "deref");
+    if (is_nothing(table)) {
+      continue;
+    }
+    zx_value keys = lua_slot(table, 2), values = lua_slot(table, 3);
+    for (unsigned j = 0; j < (unsigned)zxv_length(keys); j++) {
+      if (lua_absent(lua_slot(keys, j)) && !lua_absent(lua_slot(values, j))) {
+        lua_store(values, j, undefined());
+      }
+    }
+    lua_hash_grow(table);
+  }
+}
+
 /* collectgarbage([option [, value]]), with LuaJIT 2.1's options and result
  * types: an integer for stop, restart, collect, setpause and setstepmul, the
  * heap estimate in KiB for count, a boolean for step and isrunning. */
@@ -654,7 +720,9 @@ static zx_value base_collectgarbage(zx_value context, zx_value arguments) {
     return zxv_number(zxv_gc_count());
   }
   if (!strcmp(name, "collect") || !strcmp(name, "step")) {
+    zx_value work = weaken_tables();
     zxv_gc_collect();
+    restore_tables(work);
     finalize_proxies();
     return name[0] == 's' ? zxv_boolean(1) : zxv_number(0.0);
   }

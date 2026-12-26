@@ -127,6 +127,9 @@ Lua function that called the library function, as `luaL_error` gives them;
 collection checks ZX weak handles and runs unreachable proxies’ `__gc` handlers
 in reverse creation order. The handler receives the retained state in a new
 wrapper. Automatic collection and shutdown do not dispatch these handlers.
+Tables given a metatable with `__mode` use ZX weak handles for keys (`k`),
+values (`v`) or both during explicit collection. Automatic collection alone
+does not prune entries. Set the mode before attaching the metatable.
 `collectgarbage` takes LuaJIT 2.1's options and result types over the
 engine's collector controls: `count` is its heap estimate in KiB, `step`
 runs a full collection and reports true, and `stop` and `restart` turn

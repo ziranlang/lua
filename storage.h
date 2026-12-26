@@ -303,6 +303,11 @@ static zx_value lua_value_meta(zx_value value) {
   return zxv_undefined();
 }
 
+static zx_value weak_handle(zx_value value) {
+  zx_value constructor = zxv_builtin(109);
+  return zxv_construct(constructor, zxv_list(value), constructor);
+}
+
 static void lua_value_set_meta(zx_value value, zx_value meta) {
   if (lua_is_proxy(value)) {
     lua_store(lua_slot(value, 0), 0, meta);
@@ -310,6 +315,14 @@ static void lua_value_set_meta(zx_value value, zx_value meta) {
   }
   if (lua_is_table(value)) {
     lua_store(value, 4, meta);
+    if (lua_is_table(meta) &&
+        !lua_absent(lua_table_get(meta, zxv_bytes_from("__mode", 6))) &&
+        !zxv_truth(zxv_get(value, zxv_string("[[ziran/lua:weak]]")))) {
+      zx_value registry = zx_import("./state.c", "weak_tables");
+      zx_value handles = lua_slot(registry, 0);
+      lua_store(handles, zxv_length(handles), weak_handle(value));
+      zxv_set(value, zxv_string("[[ziran/lua:weak]]"), zxv_boolean(1));
+    }
     return;
   }
   zx_value metadata = zx_import("./state.c", "metadata");
