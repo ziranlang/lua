@@ -444,7 +444,7 @@ static zx_value os_clock(zx_value context, zx_value arguments) {
 }
 
 static void os_set(zx_value table, const char *key, zx_value value) {
-  zxv_table_set(table, key_of(zxv_string(key)), value);
+  zxv_table_set(table, library_text(key), value);
 }
 
 /* os.date([format [, time]]): "!" selects UTC, "*t" a field table; other
@@ -687,18 +687,54 @@ static zx_value os_probe(zx_value context, zx_value arguments) {
 
 static int os_bound;
 
-static zx_value os_open(zx_value context, zx_value arguments) {
-  (void)context;
-  zx_value environment = library_opening(arguments, os_bound);
-  if (is_nothing(environment)) {
-    return undefined();
-  }
+static void os_init(void) {
   os_index = zx_import("./lua.c", "index");
   os_host =
       zxv_truth(zxv_get(zxv_protect(zxv_bind(os_probe, undefined())), zxv_number(0.0)));
   if (os_host) {
     os_localtime_native = zxv_native("host.localtime");
   }
+}
+
+/* Only a standalone root uses selective installation. Shared environments
+ * still use open so another chunk cannot rebind a deleted member. */
+static zx_value os_table;
+
+static zx_value os_prepare(zx_value context, zx_value arguments) {
+  (void)context;
+  zx_value environment = library_opening(arguments, os_bound);
+  if (is_nothing(environment)) {
+    return undefined();
+  }
+  os_init();
+  os_table = zxv_table_new(zxv_number(0), zxv_number(2));
+  library_register(environment, "os", os_table);
+  os_bound = 1;
+  return os_table;
+}
+
+static zx_value os_install(zx_value context, zx_value arguments) {
+  (void)context;
+  zx_value name = lua_slot(arguments, 2);
+  if (is_nothing(os_table) ||
+      (!os_host && !zxv_same(name, zxv_string("clock")) &&
+       !zxv_same(name, zxv_string("date")) && !zxv_same(name, zxv_string("difftime")) &&
+       !zxv_same(name, zxv_string("time")))) {
+    return undefined();
+  }
+  zx_value function = lua_slot(arguments, 3);
+  zxv_table_set(library_shared_names(), function, name);
+  zxv_table_set(os_table, key_of(name), function);
+  return undefined();
+}
+
+static zx_value os_open(zx_value context, zx_value arguments) {
+  (void)context;
+  zx_value environment = library_opening(arguments, os_bound);
+  if (is_nothing(environment)) {
+    return undefined();
+  }
+  os_init();
   zx_value table =
       os_host
           ? library_table(os_functions, sizeof os_functions / sizeof os_functions[0])
@@ -711,4 +747,17 @@ static zx_value os_open(zx_value context, zx_value arguments) {
 
 static void zx_module_init(void) {
   zxv_export("open", zxv_bind(os_open, undefined()));
+  zxv_export("prepare", zxv_bind(os_prepare, undefined()));
+  zxv_export("install", zxv_bind(os_install, undefined()));
+  zxv_export("clock", zxv_bind(os_clock, undefined()));
+  zxv_export("date", zxv_bind(os_date, undefined()));
+  zxv_export("difftime", zxv_bind(os_difftime, undefined()));
+  zxv_export("execute", zxv_bind(os_execute, undefined()));
+  zxv_export("exit", zxv_bind(os_exit, undefined()));
+  zxv_export("getenv", zxv_bind(os_getenv, undefined()));
+  zxv_export("remove", zxv_bind(os_remove, undefined()));
+  zxv_export("rename", zxv_bind(os_rename, undefined()));
+  zxv_export("setlocale", zxv_bind(os_setlocale, undefined()));
+  zxv_export("time", zxv_bind(os_time, undefined()));
+  zxv_export("tmpname", zxv_bind(os_tmpname, undefined()));
 }

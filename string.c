@@ -1280,15 +1280,15 @@ static zx_value string_prepare(zx_value context, zx_value arguments) {
   string_installed = zxv_table_new(zxv_number(0), zxv_number(16));
   zx_value table = zxv_table_new(zxv_number(0), zxv_number(16));
   string_table = table;
-  zx_value previous = zxv_table_get(environment, key_of(zxv_string("string")));
+  zx_value previous = zxv_table_get(environment, library_text("string"));
   if (is_kind(previous, T_TABLE)) {
-    zx_value dump = zxv_table_get(previous, key_of(zxv_string("dump")));
+    zx_value dump = zxv_table_get(previous, library_text("dump"));
     if (!is_nothing(dump)) {
-      zxv_table_set(table, key_of(zxv_string("dump")), dump);
+      zxv_table_set(table, library_text("dump"), dump);
     }
   }
   zx_value metatable = zxv_table_new(zxv_number(0.0), zxv_number(1.0));
-  zxv_table_set(metatable, key_of(zxv_string("__index")), table);
+  zxv_table_set(metatable, library_text("__index"), table);
   zxv_value_set_meta(library_text(""), metatable);
   library_register(environment, "string", table);
   return table;

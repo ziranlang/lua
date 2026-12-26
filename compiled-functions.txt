@@ -117,7 +117,6 @@ string.c	format_pad
 string.c	format_sign
 string.c	gsub_value
 string.c	isdigit
-string.c	isupper
 string.c	library_check_number
 string.c	library_check_string
 string.c	library_foreign

@@ -226,10 +226,9 @@ static zx_value base_tostring(zx_value value) {
 static zx_value base_print(zx_value context, zx_value arguments) {
   (void)context;
   List list = list_of(arguments);
-  zx_value tostring =
-      is_kind(base_environment, T_TABLE)
-          ? zxv_table_get(base_environment, key_of(zxv_string("tostring")))
-          : undefined();
+  zx_value tostring = is_kind(base_environment, T_TABLE)
+                          ? zxv_table_get(base_environment, library_text("tostring"))
+                          : undefined();
   int own = zxv_same(tostring, base_tostring_function);
   zx_value line = library_text("");
   for (unsigned i = 0; i < list_total(list); i++) {
@@ -353,7 +352,7 @@ static zx_value getmetatable_checked(zx_value context, zx_value arguments) {
   if (!is_kind(metatable, T_TABLE)) {
     return undefined();
   }
-  zx_value guard = zxv_table_get(metatable, key_of(zxv_string("__metatable")));
+  zx_value guard = zxv_table_get(metatable, library_text("__metatable"));
   return base_nil(guard) ? metatable : guard;
 }
 
@@ -381,7 +380,7 @@ static zx_value setmetatable_checked(zx_value context, zx_value arguments) {
   }
   zx_value old = zxv_table_meta(table);
   if (is_kind(old, T_TABLE) &&
-      !base_nil(zxv_table_get(old, key_of(zxv_string("__metatable"))))) {
+      !base_nil(zxv_table_get(old, library_text("__metatable")))) {
     return library_error("cannot change a protected metatable");
   }
   zxv_table_set_meta(table, base_nil(metatable) ? undefined() : metatable);
@@ -1080,14 +1079,12 @@ static zx_value base_install(zx_value context, zx_value arguments) {
     return undefined();
   }
   zxv_table_set(base_installed, key, zxv_boolean(1));
-  char text[16];
-  copy_chars(name, text, sizeof text);
   if (is_kind(function, T_FUNCTION)) {
-    zxv_table_set(library_shared_names(), function, zxv_string(text));
+    zxv_table_set(library_shared_names(), function, name);
   }
-  if (!strcmp(text, "tostring")) {
+  if (zxv_same(name, zxv_string("tostring"))) {
     base_tostring_function = function;
-  } else if (!strcmp(text, "next")) {
+  } else if (zxv_same(name, zxv_string("next"))) {
     base_next_function = function;
     zxv_call2(zx_import("./lua.c", "loop_function"), zxv_number(0.0), function);
   }
@@ -1104,7 +1101,7 @@ static zx_value base_globals_entry(zx_value context, zx_value arguments) {
   (void)arguments;
   if (!is_kind(base_globals, T_TABLE)) {
     base_globals = zxv_table_new(zxv_number(0.0), zxv_number(64.0));
-    zxv_table_set(base_globals, key_of(zxv_string("_G")), base_globals);
+    zxv_table_set(base_globals, library_text("_G"), base_globals);
   }
   return base_globals;
 }

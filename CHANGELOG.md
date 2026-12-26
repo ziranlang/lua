@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Start Lua programs with only the OS functions they use and build byte strings directly from C buffers.
+
 - Control and inspect portable numeric loop traces with `jit` and `jit.util`.
 
 - Use `ffi` for typed buffers, C struct layouts, metatypes and declared portable math calls.

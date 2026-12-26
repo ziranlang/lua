@@ -42,7 +42,7 @@ static zx_value library_shared_names(void) {
 
 /* A Lua string with the bytes of NUL-terminated ASCII text. */
 static zx_value library_text(const char *text) {
-  return zxv_as_bytes(zxv_string(text));
+  return zxv_bytes_from(text, strlen(text));
 }
 
 #endif

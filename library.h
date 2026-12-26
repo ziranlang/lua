@@ -179,19 +179,10 @@ static zx_value library_values(const zx_value *items, unsigned count) {
 
 /* A Lua string with exactly these bytes, whatever their encoding. */
 static zx_value library_bytes(const char *data, size_t length) {
-  if (length > UINT_MAX || length > SIZE_MAX / sizeof(zx_value)) {
+  if (length > UINT_MAX) {
     return fail("string length overflow", "", "", "");
   }
-  zx_value *items = malloc((length ? length : 1) * sizeof *items);
-  if (!items) {
-    return fail("not enough memory", "", "", "");
-  }
-  for (size_t i = 0; i < length; i++) {
-    items[i] = zxv_number((double)(unsigned char)data[i]);
-  }
-  zx_value bytes = zxv_bytes_of(zxv_array_from(items, (unsigned)length));
-  free(items);
-  return bytes;
+  return zxv_bytes_from(data, (unsigned)length);
 }
 
 /* Base tostring and string formatting share all conversion semantics. */
@@ -227,7 +218,7 @@ static zx_value library_function(const char *name,
 /* Adds such a function to its family. */
 static void library_add(zx_value table, const char *name, zx_value function) {
   zxv_table_set(library_shared_names(), function, zxv_string(name));
-  zxv_table_set(table, key_of(zxv_string(name)), function);
+  zxv_table_set(table, library_text(name), function);
 }
 
 /* The function that steps a library's loop. It has no name, and like every
@@ -240,7 +231,7 @@ static zx_value library_iterator(zx_value function) {
 static zx_value library_table(const LuaLibraryEntry *entries, unsigned count) {
   zx_value table = zxv_table_new(zxv_number(0.0), zxv_number((double)count));
   for (unsigned i = 0; i < count; i++) {
-    zxv_table_set(table, key_of(zxv_string(entries[i].name)),
+    zxv_table_set(table, library_text(entries[i].name),
                   library_function(entries[i].name, entries[i].function));
   }
   return table;
@@ -264,11 +255,11 @@ static zx_value library_opening(zx_value arguments, int bound) {
 }
 
 static void library_register(zx_value environment, const char *name, zx_value table) {
-  zx_value key = key_of(zxv_string(name));
+  zx_value key = library_text(name);
   zxv_table_set(environment, key, table);
-  zx_value package = zxv_table_get(environment, key_of(zxv_string("package")));
+  zx_value package = zxv_table_get(environment, library_text("package"));
   if (is_kind(package, T_TABLE)) {
-    zx_value loaded = zxv_table_get(package, key_of(zxv_string("loaded")));
+    zx_value loaded = zxv_table_get(package, library_text("loaded"));
     if (is_kind(loaded, T_TABLE)) {
       zxv_table_set(loaded, key, table);
     }
