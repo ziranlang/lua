@@ -50,3 +50,11 @@ export declare const _VERSION: any;
 export declare function install(...args: any[]): any;
 
 export declare function globals(...args: any[]): any;
+
+export declare function dofile(...args: any[]): any;
+
+export declare function loadfile(...args: any[]): any;
+
+export declare function loadstring(...args: any[]): any;
+
+export declare function load(...args: any[]): any;

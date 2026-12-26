@@ -19,6 +19,8 @@ export declare function gmatch(...args: any[]): any;
 
 export declare function format(...args: any[]): any;
 
+export declare function dump(...args: any[]): any;
+
 export declare function find(...args: any[]): any;
 
 export declare function char(...args: any[]): any;
