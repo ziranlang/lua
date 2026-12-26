@@ -251,3 +251,24 @@ an error after the string check. `tonumber` lives in the `base` entry.
 ## License
 
 BSD 3-Clause. See [LICENSE](LICENSE).
+
+### Foreign data and library bindings
+
+`require('ffi')` uses the LuaJIT 2.1.1737090214 [FFI API](https://luajit.org/ext_ffi_api.html)
+as its reference. LuaJIT's MIT-licensed native call engine depends on its VM
+and host ABI. This portable implementation reuses ZX byte arrays, DataView,
+Lua proxy finalizers and Ziran math functions. It uses a little-endian Linux
+x64 LP64 guest layout on every host. `ffi.arch` and `ffi.os` describe this
+layout. Numeric conversions have Lua number precision.
+
+The declaration reader accepts numeric types, arrays, structs, typedefs and
+numeric function declarations. The `c` and `m` namespaces bind available
+portable functions. `ffi.errno` is local to the guest. Arbitrary system
+libraries, native pointers, callbacks, unions and bitfields are unsupported.
+
+```lua
+local ffi = require('ffi')
+ffi.cdef 'typedef struct { int x, y; } Point;'
+local point = ffi.new('Point', 3, 4)
+print(point.x, point.y, ffi.sizeof('Point'))
+```

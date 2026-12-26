@@ -689,6 +689,11 @@ static zx_value package_table_loader(zx_value context, zx_value arguments) {
   return fn;
 }
 
+static zx_value package_ffi(zx_value math, zx_value arguments) {
+  (void)arguments;
+  return zxv_call1(zx_import("./ffi.c", "open"), math);
+}
+
 static zx_value package_open(zx_value context, zx_value arguments) {
   (void)context;
   zx_value environment = library_opening(arguments, package_bound);
@@ -742,6 +747,8 @@ static zx_value package_open(zx_value context, zx_value arguments) {
                 library_text("/\n;\n?\n!\n-\n"));
   zxv_table_set(package_table, key_of(zxv_string("loaded")), package_loaded);
   zx_value preload = zxv_table_new(zxv_number(0.0), zxv_number(4.0));
+  zxv_table_set(preload, library_text("ffi"),
+                zxv_bind(package_ffi, package_base(environment, "math")));
   zxv_table_set(preload, library_text("table.new"),
                 zxv_bind(package_table_loader, zxv_boolean(0)));
   zxv_table_set(preload, library_text("table.clear"),

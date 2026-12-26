@@ -6,6 +6,7 @@
  * environment and collection controls live here. */
 #include <stdint.h>
 #include <zx.h>
+#include "abi.h"
 #include "library.h"
 
 /* luaL_optint: a missing or nil argument takes the default, any other
@@ -106,6 +107,9 @@ static zx_value tonumber_checked(zx_value context, zx_value arguments) {
   long long base = base_optional_int(arguments, list, 1, 10, "tonumber");
   zx_value value = library_argument(arguments, list, 0);
   if (base == 10) {
+    if (lua_cdata(value)) {
+      return lua_slot(lua_slot(value, 0), DATA_NUMBER);
+    }
     if (!list_total(list)) {
       return library_argument_error(0, "tonumber", "value expected");
     }

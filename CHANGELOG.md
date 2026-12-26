@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use `ffi` for typed buffers, C struct layouts, metatypes and declared portable math calls.
+
 - `string.dump` saves Lua functions for reloading in Ziran, including varargs and nested closures.
 
 - Load Lua source from strings, readers, files and `package.path`, and run commands in `debug.debug`.
