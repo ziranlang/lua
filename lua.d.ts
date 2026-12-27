@@ -36,6 +36,8 @@ export declare function call_many(...args: any[]): any;
 
 export declare function call_fixed(...args: any[]): any;
 
+export declare function math_guard(...args: any[]): any;
+
 export declare function math_open(...args: any[]): any;
 
 export declare function concat(...args: any[]): any;
@@ -91,3 +93,5 @@ export declare function foreign_table(...args: any[]): any;
 export declare function foreign_record(...args: any[]): any;
 
 export declare function foreign(...args: any[]): any;
+
+export declare function accept_bytes(...args: any[]): any;
