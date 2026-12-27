@@ -10,28 +10,41 @@ typedef struct {
   ZxHeap *name;
 } ZLuaFieldHint;
 
-/* Resolve a present numeric field in the same raw hash storage read by
- * zlua_table_get. A sparse slot or metatable requires normal Lua dispatch. */
-static inline double *zlua_number_field(ZxValue row, ZxValue key, ZLuaFieldHint *hint) {
-  if (!zlua_is_table(row) || !zlua_nil(row.heap->items[4]) || key.type != ZX_STRING) {
-    return NULL;
+/* All columns in this operation read the same plain row. Check its two
+ * backing arrays once, then validate each actual field and numeric slot. */
+typedef struct {
+  ZxHeap *keys, *values;
+} ZLuaFields;
+
+static inline int zlua_record_fields(ZxValue row, ZLuaFields *fields) {
+  if (!zlua_is_table(row) || !zlua_nil(row.heap->items[4])) {
+    return 0;
   }
   ZxValue keys = row.heap->items[2], values = row.heap->items[3];
   if (keys.type != ZX_ARRAY || values.type != ZX_ARRAY || keys.heap->data ||
       values.heap->data || keys.heap->length != values.heap->length) {
+    return 0;
+  }
+  *fields = (ZLuaFields){keys.heap, values.heap};
+  return 1;
+}
+
+static inline double *zlua_number_field(ZLuaFields row, ZxValue key,
+                                        ZLuaFieldHint *hint) {
+  if (key.type != ZX_STRING) {
     return NULL;
   }
-  if (hint->index < keys.heap->length) {
-    ZxValue candidate = keys.heap->items[hint->index];
+  if (hint->index < row.keys->length) {
+    ZxValue candidate = row.keys->items[hint->index];
     if (candidate.type == ZX_STRING && candidate.heap == hint->name) {
-      ZxValue *slot = values.heap->items + hint->index;
+      ZxValue *slot = row.values->items + hint->index;
       return slot->type == ZX_NUMBER ? &slot->number : NULL;
     }
   }
-  for (size_t i = 0; i < keys.heap->length; i++) {
-    if (zx_same_value(keys.heap->items[i], key)) {
-      *hint = (ZLuaFieldHint){i, keys.heap->items[i].heap};
-      ZxValue *slot = values.heap->items + i;
+  for (size_t i = 0; i < row.keys->length; i++) {
+    if (zx_same_value(row.keys->items[i], key)) {
+      *hint = (ZLuaFieldHint){i, row.keys->items[i].heap};
+      ZxValue *slot = row.values->items + i;
       return slot->type == ZX_NUMBER ? &slot->number : NULL;
     }
   }
@@ -88,7 +101,8 @@ static inline int zlua_fill_records(ZxRuntime *r, ZxValue sequence, uint32_t cou
     ZxValue data = zx_array(r, NULL, keys.heap->length);
     row.heap->items[3] = data;
     for (unsigned j = 0; j < n; j++) {
-      data.heap->items[slots[j]] = zx_number(zx_series_at(columns[j], i));
+      data.heap->items[slots[j]] =
+          (ZxValue){ZX_NUMBER, .number = zx_series_at(columns[j], i)};
     }
   }
   sequence.heap->items[1] = rows;
@@ -106,8 +120,12 @@ static inline ZxValue zlua_sum_fields(ZxValue sequence, uint32_t count, ZxValue 
   }
   ZLuaFieldHint hints[8] = {0};
   for (uint32_t i = 0; i < count; i++) {
+    ZLuaFields row;
+    if (!zlua_record_fields(dense->items[i], &row)) {
+      return zx_void();
+    }
     for (size_t j = 0; j < n; j++) {
-      double *slot = zlua_number_field(dense->items[i], keys[j], hints + j);
+      double *slot = zlua_number_field(row, keys[j], hints + j);
       if (!slot) {
         return zx_void();
       }
@@ -142,17 +160,6 @@ static inline int zlua_add_fields(ZxValue sequence, const ZxValue *fields, size_
   if (!plan) {
     return 0;
   }
-  for (size_t i = 0; i < dense.heap->length; i++) {
-    ZxValue row = dense.heap->items[i];
-    for (size_t j = 0; j < count; j++) {
-      double *slot = zlua_number_field(row, fields[j], hints + j);
-      if (!slot) {
-        free(plan);
-        return 0;
-      }
-      plan[i * count + j] = slot;
-    }
-  }
   /* Combine repeated additions only when the increments are invariant,
    * destinations are distinct within each row and every intermediate is
    * an exact integer. Bound growth even if every index aliases one row. */
@@ -166,10 +173,27 @@ static inline int zlua_add_fields(ZxValue sequence, const ZxValue *fields, size_
     }
   }
   double bound = 0x1p51 / (passes * dense.heap->length);
-  for (size_t i = 0; exact && i < slots; i += 2) {
-    double v = *plan[i], step = *plan[i + 1];
-    exact = fabs(v) <= 0x1p51 && fabs(step) <= bound && v == trunc(v) &&
-            step == trunc(step);
+  for (size_t i = 0; i < dense.heap->length; i++) {
+    ZLuaFields row;
+    if (!zlua_record_fields(dense.heap->items[i], &row)) {
+      free(plan);
+      return 0;
+    }
+    double **slots_for_row = plan + i * count;
+    for (size_t j = 0; j < count; j += 2) {
+      double *v = zlua_number_field(row, fields[j], hints + j);
+      double *step = zlua_number_field(row, fields[j + 1], hints + j + 1);
+      if (!v || !step) {
+        free(plan);
+        return 0;
+      }
+      slots_for_row[j] = v;
+      slots_for_row[j + 1] = step;
+      if (exact) {
+        exact = fabs(*v) <= 0x1p51 && fabs(*step) <= bound && *v == trunc(*v) &&
+                *step == trunc(*step);
+      }
+    }
   }
   if (exact) {
     for (size_t i = 0; i < slots; i += 2) {

@@ -130,6 +130,20 @@ static inline ZxValue zlua_concat_dense(ZxRuntime *r, ZxValue table) {
     }
     if (i && prefix == dense->length && item.heap == dense->items[0].heap) {
       prefix = i;
+      /* A dense fill copies complete runs of handles. Equality of the full
+       * storage proves all remaining tags and pointers match the checked
+       * prefix. Different padding only misses this shortcut. */
+      if (i <= 8 && dense->length >= 64 && dense->length % i == 0 &&
+          !memcmp(dense->items, dense->items + i,
+                  (dense->length - i) * sizeof *dense->items)) {
+        size_t repeats = dense->length / i;
+        size -= item.heap->length;
+        if (size > 16777216 / repeats) {
+          return zx_void();
+        }
+        size *= repeats;
+        break;
+      }
     }
   }
   char *bytes = malloc(size ? size : 1);

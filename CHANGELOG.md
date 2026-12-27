@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Numeric field loops check each record layout once per row. String joins validate repeated spans in bulk.
+
 - `string.rep` avoids argument packing for numeric counts and reuses repeated byte padding.
 
 - Native functions can accept Lua byte strings directly while other calls keep their text conversions.
