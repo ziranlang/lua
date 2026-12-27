@@ -44,12 +44,19 @@ static inline int zlua_fill_series(ZxRuntime *r, ZxValue table, uint32_t count,
     return 0;
   }
   ZxValue items = zx_array(r, NULL, count);
-  for (uint32_t i = 0; i < count; i++) {
+  uint32_t period = zx_series_period(series);
+  uint32_t span = period && period < count ? period : count;
+  for (uint32_t i = 0; i < span; i++) {
     double v = zx_series_at(series, i);
     if (remainder) {
       v = (uint32_t)v % remainder;
     }
     items.heap->items[i] = zlua_nil(test) ? zx_number(v) : v == test.number ? yes : no;
+  }
+  while (span < count) {
+    uint32_t take = count - span < span ? count - span : span;
+    memcpy(items.heap->items + span, items.heap->items, take * sizeof(ZxValue));
+    span += take;
   }
   table.heap->items[1] = items;
   return 1;
@@ -109,20 +116,28 @@ static inline ZxValue zlua_concat_dense(ZxRuntime *r, ZxValue table) {
   if (!dense || dense->length < 2) {
     return zx_void();
   }
-  size_t size = 0;
+  size_t size = 0, prefix = dense->length;
   for (size_t i = 0; i < dense->length; i++) {
     ZxValue item = dense->items[i];
     if (item.type != ZX_STRING || item.heap->length > 16777216 - size) {
       return zx_void();
     }
     size += item.heap->length;
+    /* A repeated run of identical string handles needs encoding only once.
+     * A failed candidate merely lengthens the prefix, including that item. */
+    if (i >= prefix && item.heap != dense->items[i - prefix].heap) {
+      prefix = dense->length;
+    }
+    if (i && prefix == dense->length && item.heap == dense->items[0].heap) {
+      prefix = i;
+    }
   }
   char *bytes = malloc(size ? size : 1);
   if (!bytes) {
     return zx_void();
   }
   size_t at = 0;
-  for (size_t i = 0; i < dense->length; i++) {
+  for (size_t i = 0; i < prefix; i++) {
     ZxHeap *item = dense->items[i].heap;
     for (size_t j = 0; j < item->length; j++) {
       if (item->text[j] >= 128 && item->builtin != ZX_HEAP_BYTES) {
@@ -131,6 +146,11 @@ static inline ZxValue zlua_concat_dense(ZxRuntime *r, ZxValue table) {
       }
       bytes[at++] = (char)item->text[j];
     }
+  }
+  while (at < size) {
+    size_t take = size - at < at ? size - at : at;
+    memcpy(bytes + at, bytes, take);
+    at += take;
   }
   ZxValue result = zx_byte_string(r, bytes, size);
   free(bytes);
