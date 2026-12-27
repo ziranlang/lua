@@ -3,9 +3,16 @@
 
 #include "dense.h"
 
+/* Scoped to one column of a single read or update. Rows often have the
+ * same layout, but each hit still checks its actual key and value. */
+typedef struct {
+  size_t index;
+  ZxHeap *name;
+} ZLuaFieldHint;
+
 /* Resolve a present numeric field in the same raw hash storage read by
  * zlua_table_get. A sparse slot or metatable requires normal Lua dispatch. */
-static inline double *zlua_number_field(ZxValue row, ZxValue key) {
+static inline double *zlua_number_field(ZxValue row, ZxValue key, ZLuaFieldHint *hint) {
   if (!zlua_is_table(row) || !zlua_nil(row.heap->items[4]) || key.type != ZX_STRING) {
     return NULL;
   }
@@ -14,8 +21,16 @@ static inline double *zlua_number_field(ZxValue row, ZxValue key) {
       values.heap->data || keys.heap->length != values.heap->length) {
     return NULL;
   }
+  if (hint->index < keys.heap->length) {
+    ZxValue candidate = keys.heap->items[hint->index];
+    if (candidate.type == ZX_STRING && candidate.heap == hint->name) {
+      ZxValue *slot = values.heap->items + hint->index;
+      return slot->type == ZX_NUMBER ? &slot->number : NULL;
+    }
+  }
   for (size_t i = 0; i < keys.heap->length; i++) {
     if (zx_same_value(keys.heap->items[i], key)) {
+      *hint = (ZLuaFieldHint){i, keys.heap->items[i].heap};
       ZxValue *slot = values.heap->items + i;
       return slot->type == ZX_NUMBER ? &slot->number : NULL;
     }
@@ -89,9 +104,10 @@ static inline ZxValue zlua_sum_fields(ZxValue sequence, uint32_t count, ZxValue 
   if (!dense || count > dense->length || seed.type != ZX_NUMBER || !n || n > 8) {
     return zx_void();
   }
+  ZLuaFieldHint hints[8] = {0};
   for (uint32_t i = 0; i < count; i++) {
     for (size_t j = 0; j < n; j++) {
-      double *slot = zlua_number_field(dense->items[i], keys[j]);
+      double *slot = zlua_number_field(dense->items[i], keys[j], hints + j);
       if (!slot) {
         return zx_void();
       }
@@ -121,6 +137,7 @@ static inline int zlua_add_fields(ZxValue sequence, const ZxValue *fields, size_
   if (passes > 33554432 / slots) {
     return 0;
   }
+  ZLuaFieldHint hints[16] = {0};
   double **plan = malloc(slots * sizeof *plan);
   if (!plan) {
     return 0;
@@ -128,7 +145,7 @@ static inline int zlua_add_fields(ZxValue sequence, const ZxValue *fields, size_
   for (size_t i = 0; i < dense.heap->length; i++) {
     ZxValue row = dense.heap->items[i];
     for (size_t j = 0; j < count; j++) {
-      double *slot = zlua_number_field(row, fields[j]);
+      double *slot = zlua_number_field(row, fields[j], hints + j);
       if (!slot) {
         free(plan);
         return 0;
