@@ -64,23 +64,44 @@ static inline ZxValue zlua_array_item(ZxValue array, size_t index) {
   return zlua_array_field(array, key);
 }
 
-/* Module IDs are image-relative. Select the explicit package entry by its
- * path, then use the neutral export reader; do not depend on an app's depth. */
-static inline ZxValue zlua_export(ZxRuntime *r, const char *entry, const char *name) {
-  char suffix[64];
-  snprintf(suffix, sizeof suffix, "lua/%s.c", entry);
-  size_t size = strlen(suffix);
-  for (uint32_t i = 0; i < r->program.module_count; i++) {
-    char *id = zx_to_utf8(r, r->program.strings[r->program.modules[i].id]);
-    size_t length = strlen(id);
-    int match = length >= size && !strcmp(id + length - size, suffix) &&
-                (length == size || id[length - size - 1] == '/');
-    if (match) {
-      ZxValue result = zx_export(r, id, name);
-      free(id);
-      return result;
+/* The adapter uses ASCII module and export names. Match only a complete
+ * terminal lua/<entry>.c path, regardless of the image's directory prefix. */
+static inline int zlua_module_name(ZxValue id, const char *entry, size_t length) {
+  if (id.type != ZX_STRING || id.heap->length < length + 6) {
+    return 0;
+  }
+  size_t start = id.heap->length - length - 6;
+  const uint16_t *text = id.heap->text + start;
+  if ((start && text[-1] != '/') || text[0] != 'l' || text[1] != 'u' ||
+      text[2] != 'a' || text[3] != '/' || text[4 + length] != '.' ||
+      text[5 + length] != 'c') {
+    return 0;
+  }
+  for (size_t i = 0; i < length; i++) {
+    if (text[4 + i] != (unsigned char)entry[i]) {
+      return 0;
     }
-    free(id);
+  }
+  return 1;
+}
+
+static inline ZxValue zlua_export(ZxRuntime *r, const char *entry, const char *name) {
+  /* Initialization may append modules. Resolve the live slot only afterwards,
+   * without allocating UTF-8 copies of every path and export on every call. */
+  zx_initialize(r);
+  size_t length = strlen(entry);
+  for (uint32_t i = 0; i < r->program.module_count; i++) {
+    const ZxModule *module = r->program.modules + i;
+    if (!zlua_module_name(r->program.strings[module->id], entry, length)) {
+      continue;
+    }
+    for (uint32_t j = 0; j < module->export_count; j++) {
+      const ZxExport *item = module->exports + j;
+      if (zlua_named(r->program.strings[item->name], name)) {
+        return *zx_global(r, i, item->slot);
+      }
+    }
+    zx_error("ziran/lua/%s has no export %s", entry, name);
   }
   zx_error("ziran/lua/%s export %s is not linked", entry, name);
 }
@@ -129,15 +150,10 @@ static inline ZxValue zlua_table(ZxRuntime *r, size_t dense, size_t hash) {
                       zx_void()};
   ZxRoots roots = {r->roots, fields, 5};
   r->roots = &roots;
-  size_t count = dense > capacity ? dense : capacity;
-  ZxValue *empty = calloc(count ? count : 1, sizeof *empty);
-  if (!empty) {
-    zx_error("out of memory");
-  }
-  fields[1] = zx_array(r, empty, dense);
-  fields[2] = zx_array(r, empty, capacity);
-  fields[3] = zx_array(r, empty, capacity);
-  free(empty);
+  /* zx_array initializes each slot to void when no items are supplied. */
+  fields[1] = zx_array(r, NULL, dense);
+  fields[2] = zx_array(r, NULL, capacity);
+  fields[3] = zx_array(r, NULL, capacity);
   ZxValue result = zx_array(r, fields, 5);
   r->roots = roots.parent;
   return result;
@@ -293,12 +309,16 @@ static inline ZxValue zlua_first(ZxValue value) {
 
 enum { ZLUA_KEEP = 1 };
 
-static inline ZxValue *zlua_call_items(ZxValue function, const ZxValue *args,
-                                       size_t n) {
+/* LÖVE callbacks commonly pass up to six arguments. Keep these frames on
+ * the stack while allowing larger calls to use the same layout. */
+enum { ZLUA_CALL_SLOTS = 8 };
+
+static inline ZxValue *zlua_call_items(ZxValue *local, ZxValue function,
+                                       const ZxValue *args, size_t n) {
   if (n > SIZE_MAX / sizeof(ZxValue) - 2) {
     zx_error("too many call arguments");
   }
-  ZxValue *items = malloc((n + 2) * sizeof *items);
+  ZxValue *items = n + 2 <= ZLUA_CALL_SLOTS ? local : malloc((n + 2) * sizeof *items);
   if (!items) {
     zx_error("out of memory");
   }
@@ -312,9 +332,12 @@ static inline ZxValue *zlua_call_items(ZxValue function, const ZxValue *args,
 
 static inline ZxValue zlua_call(ZxRuntime *r, int keep, ZxValue function,
                                 const ZxValue *args, size_t n) {
-  ZxValue *items = zlua_call_items(function, args, n);
+  ZxValue local[ZLUA_CALL_SLOTS];
+  ZxValue *items = zlua_call_items(local, function, args, n);
   ZxValue result = zlua_entry(r, "lua", keep ? "call_keep" : "call", items, n + 2);
-  free(items);
+  if (items != local) {
+    free(items);
+  }
   return result;
 }
 
@@ -323,9 +346,12 @@ static inline ZxValue zlua_call(ZxRuntime *r, int keep, ZxValue function,
 static inline int zlua_protected_call(ZxRuntime *r, int keep, ZxValue function,
                                       const ZxValue *args, size_t n, ZxValue *result) {
   ZxValue entry = zlua_export(r, "lua", keep ? "call_keep" : "call");
-  ZxValue *items = zlua_call_items(function, args, n);
+  ZxValue local[ZLUA_CALL_SLOTS];
+  ZxValue *items = zlua_call_items(local, function, args, n);
   int ok = zx_protected_call(r, entry, items, n + 2, result);
-  free(items);
+  if (items != local) {
+    free(items);
+  }
   return ok;
 }
 

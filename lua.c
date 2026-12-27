@@ -1062,12 +1062,34 @@ static zx_value method_entry(zx_value mode, zx_value arguments) {
 
 /* The fixed form of the method entries, like call_fixed. The method is looked
  * up once. A closure without declared parameter conversions takes self and
- * up to two arguments directly; every other callee gets the variadic entry's
- * call with the same self and arguments. */
+ * up to two arguments directly. Native methods use a receiver and a short
+ * argument list. Other callees use the variadic path. */
 static zx_value method_run(int policy, unsigned count, zx_value object, zx_value name,
                            zx_value fn, zx_value a, zx_value b, zx_value c) {
   if (is_nothing(fn)) {
     return method_missing(name);
+  }
+  /* A native method already has a resolved target. Build just the final
+   * argument span, retaining the explicit receiver and the same conversions
+   * as call_foreign. Keep argument evaluation and conversion in source order. */
+  if ((int)zxv_value_type(fn) == T_FUNCTION && !zxv_is_closure(fn)) {
+    SITE(fn, name, 1);
+    object = LEAVING(fn, object);
+    if (count > 0) {
+      a = LEAVING(fn, a);
+    }
+    if (count > 1) {
+      b = LEAVING(fn, b);
+    }
+    if (count > 2) {
+      c = LEAVING(fn, c);
+    }
+    zx_value rest = count == 0   ? zxv_array()
+                    : count == 1 ? zxv_list(a)
+                    : count == 2 ? zxv_list(a, b)
+                                 : zxv_list(a, b, c);
+    zx_value result = native_results(fn, zxv_call_receiver(fn, object, rest));
+    return policy == CALL_FIRST ? first(result) : result;
   }
   if (count < 3 && (int)zxv_value_type(fn) == T_FUNCTION && zxv_is_closure(fn) &&
       callee_kind(fn) == KEEPS_VALUES) {
