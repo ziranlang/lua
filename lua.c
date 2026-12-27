@@ -226,10 +226,23 @@ enum { LIBRARY_SEEN = 64 };
 
 static zx_value library_seen;
 
-/* VALUE as another language gets it. Most values leave unchanged, without a
- * call. */
-#define LEAVING(value)                                                                 \
-  (((int)zxv_value_type(value) == T_STRING && zxv_is_bytes(value)) ||                  \
+/* Binary APIs can opt in to receiving the original Lua byte strings. Keep
+ * the actual native functions in this image, so aliases work and replacing
+ * a table field cannot change another function's argument contract. */
+static zx_value byte_receivers;
+
+static zx_value accept_bytes(zx_value fn) {
+  if (is_kind(fn, T_FUNCTION) && !zxv_is_closure(fn) &&
+      zxv_index(byte_receivers, fn, 0) < 0) {
+    zxv_append(byte_receivers, fn);
+  }
+  return undefined();
+}
+
+/* Non-string arguments retain the ordinary foreign-call convention. */
+#define LEAVING(fn, value)                                                             \
+  (((int)zxv_value_type(value) == T_STRING && zxv_is_bytes(value) &&                   \
+    zxv_index(byte_receivers, fn, 0) < 0) ||                                           \
            (int)zxv_value_type(value) == T_FUNCTION                                    \
        ? foreign_value(value)                                                          \
        : (value))
@@ -433,7 +446,7 @@ static zx_value native_results(zx_value fn, zx_value result) {
 static zx_value call_foreign(zx_value fn, zx_value *items, unsigned count,
                              int receiver) {
   for (unsigned i = 0; i < count; i++) {
-    items[i] = LEAVING(items[i]);
+    items[i] = LEAVING(fn, items[i]);
   }
   if (zxv_is_closure(fn)) {
     /* Only declared parameters request conversions. Argument packs, dynamic
@@ -678,15 +691,15 @@ static zx_value fixed_list(zx_value head, zx_value name, zx_value a, zx_value b,
 
 /* An argument as a callee of KIND takes it. Numbers and booleans never change,
  * so only the other values pay for a call. */
-static zx_value argument_for(zx_value value, int kind) {
+static zx_value argument_for(zx_value fn, zx_value value, int kind) {
   if (is_kind(value, T_NULL)) {
     return undefined();
   }
-  return kind == CONVERTS_VALUES ? LEAVING(value) : value;
+  return kind == CONVERTS_VALUES ? LEAVING(fn, value) : value;
 }
 
-#define ARGUMENT_FOR(value, kind)                                                      \
-  (zxv_value_type(value) > (double)T_BOOLEAN ? argument_for(value, kind) : (value))
+#define ARGUMENT_FOR(fn, value, kind)                                                  \
+  (zxv_value_type(value) > (double)T_BOOLEAN ? argument_for(fn, value, kind) : (value))
 
 /* What the caller of FN gets from its RESULT under POLICY. */
 static zx_value call_results(zx_value fn, zx_value result, int policy) {
@@ -723,11 +736,11 @@ static zx_value call_fixed(zx_value code, zx_value fn, zx_value name, zx_value a
     return call_entry(zxv_number(policy), fixed_list(fn, name, a, b, c, count));
   }
   int kind = zxv_is_closure(fn) ? callee_kind(fn) : CONVERTS_VALUES;
-  a = ARGUMENT_FOR(a, kind);
+  a = ARGUMENT_FOR(fn, a, kind);
   if (count > 1) {
-    b = ARGUMENT_FOR(b, kind);
+    b = ARGUMENT_FOR(fn, b, kind);
     if (count > 2) {
-      c = ARGUMENT_FOR(c, kind);
+      c = ARGUMENT_FOR(fn, c, kind);
     }
   }
   SITE(fn, name, 0);
@@ -764,22 +777,22 @@ static zx_value call_many(zx_value code, zx_value fn, zx_value name, zx_value a,
     }
     return call_entry(zxv_number(policy), list);
   }
-  a = ARGUMENT_FOR(a, kind);
-  b = ARGUMENT_FOR(b, kind);
-  c = ARGUMENT_FOR(c, kind);
-  d = ARGUMENT_FOR(d, kind);
+  a = ARGUMENT_FOR(fn, a, kind);
+  b = ARGUMENT_FOR(fn, b, kind);
+  c = ARGUMENT_FOR(fn, c, kind);
+  d = ARGUMENT_FOR(fn, d, kind);
   SITE(fn, name, 0);
   zx_value result;
   if (count == 4) {
     result = zxv_invoke(fn, a, b, c, d);
   } else {
-    e = ARGUMENT_FOR(e, kind);
+    e = ARGUMENT_FOR(fn, e, kind);
     if (count == 5) {
       result = zxv_invoke(fn, a, b, c, d, e);
     } else {
-      f = ARGUMENT_FOR(f, kind);
-      g = ARGUMENT_FOR(g, kind);
-      h = ARGUMENT_FOR(h, kind);
+      f = ARGUMENT_FOR(fn, f, kind);
+      g = ARGUMENT_FOR(fn, g, kind);
+      h = ARGUMENT_FOR(fn, h, kind);
       result = count == 6   ? zxv_invoke(fn, a, b, c, d, e, f)
                : count == 7 ? zxv_invoke(fn, a, b, c, d, e, f, g)
                             : zxv_invoke(fn, a, b, c, d, e, f, g, h);
@@ -2604,6 +2617,8 @@ static void zx_module_init(void) {
   field_hints = zxv_array();
   lua_store(field_hints, FIELD_HINTS * FIELD_WIDTH - 1, undefined());
   no_values = zxv_pack(zxv_array());
+  byte_receivers = zxv_array();
+  zxv_export("accept_bytes", zxv_callback(accept_bytes));
   library_seen = zxv_array();
   lua_store(library_seen, LIBRARY_SEEN - 1, undefined());
   zxv_export("foreign", zxv_callback(foreign_value));

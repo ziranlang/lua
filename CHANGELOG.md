@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Native functions can accept Lua byte strings directly while other calls keep their text conversions.
 - Supported hosts can batch record updates, array fills, numeric sorts and string joins.
 
 - Start Lua programs with only the OS functions they use and build byte strings directly from C buffers.
