@@ -2454,6 +2454,23 @@ static void math_add(zx_value table, const char *name, zx_value function) {
 #define MATH_DIRECT(name) math_add(table, #name, zxv_callback(math_##name));
 #define MATH_LIST(name) math_add(table, #name, zxv_bind(math_##name, undefined()));
 
+/* Guard direct uses of the original math functions. Both reads must be
+ * ordinary data entries. A missing binding belongs to normal Lua lookup,
+ * where __index may be observable. */
+static zx_value math_guard(zx_value environment, zx_value name) {
+  if (!is_kind(environment, T_TABLE) || !is_kind(math_names, T_TABLE) ||
+      !is_kind(name, T_STRING)) {
+    return zxv_boolean(0);
+  }
+  zx_value table = zxv_table_get(environment, key_of(zxv_string("math")));
+  if (!is_kind(table, T_TABLE)) {
+    return zxv_boolean(0);
+  }
+  zx_value fn = zxv_table_get(table, key_of(name));
+  return zxv_boolean(is_kind(fn, T_FUNCTION) &&
+                     zxv_same(zxv_table_get(math_names, fn), zxv_as_text(name)));
+}
+
 static zx_value math_table(void) {
   zx_value table = zxv_table_new(zxv_number(30.0), zxv_number(30.0));
   math_names = zxv_table_new(zxv_number(0.0), zxv_number(30.0));
@@ -2617,6 +2634,7 @@ static void zx_module_init(void) {
   zxv_export("values", zxv_bind(values_entry, undefined()));
   zxv_export("concat", zxv_bind(concat_entry, undefined()));
   zxv_export("math_open", zxv_bind(math_open, undefined()));
+  zxv_export("math_guard", zxv_callback(math_guard));
   zxv_export("call_fixed", zxv_callback(call_fixed));
   zxv_export("call_many", zxv_callback(call_many));
   zxv_export("chunk_add", zxv_callback(chunk_add));
