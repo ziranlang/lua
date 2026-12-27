@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update numeric fields across arrays of Lua records in batches in supported hosts.
+
 - Start Lua programs with only the OS functions they use and build byte strings directly from C buffers.
 
 - Control and inspect portable numeric loop traces with `jit` and `jit.util`.
