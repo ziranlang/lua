@@ -222,15 +222,10 @@ static zx_value string_lower(zx_value context, zx_value arguments) {
   return string_case(arguments, 0, "lower");
 }
 
-/* rep(s, n [, sep]): n copies joined by sep, LuaJIT's separator included. */
-static zx_value string_rep(zx_value context, zx_value arguments) {
-  (void)context;
-  List list = list_of(arguments);
-  zx_value bytes = library_check_string(arguments, list, 0, "rep");
-  long long count = string_integer(arguments, list, 1, "rep");
-  zx_value separator = library_is_nil(library_argument(arguments, list, 2))
-                           ? undefined()
-                           : library_check_string(arguments, list, 2, "rep");
+static zx_value fill_pattern, fill_bytes;
+static unsigned fill_size;
+
+static zx_value repeat_bytes(zx_value bytes, long long count, zx_value separator) {
   unsigned length = (unsigned)zxv_length(bytes);
   unsigned gap = is_nothing(separator) ? 0 : (unsigned)zxv_length(separator);
   if (count <= 0) {
@@ -245,7 +240,13 @@ static zx_value string_rep(zx_value context, zx_value arguments) {
     return fail("resulting string too large", "", "", "");
   }
   unsigned total = length + (unsigned)(count - 1) * (length + gap);
-  char *out = malloc(total ? total : 1);
+  /* Keep one bounded, immutable fill for repeated padding. Every prefix of
+   * a whole number of periods is also a valid result for that pattern. */
+  int fill = !gap && length <= SHORT_TEXT && total <= 256 * 1024;
+  if (fill && fill_size >= total && zxv_same(fill_pattern, bytes)) {
+    return total == fill_size ? fill_bytes : zxv_units(fill_bytes, 0, total);
+  }
+  char *out = malloc(total);
   if (!out) {
     return fail("not enough memory", "", "", "");
   }
@@ -267,7 +268,37 @@ static zx_value string_rep(zx_value context, zx_value arguments) {
   }
   zx_value result = zxv_bytes_from(out, total);
   free(out);
+  if (fill && total >= 4096) {
+    fill_pattern = bytes;
+    fill_bytes = result;
+    fill_size = total;
+  }
   return result;
+}
+
+/* rep(s, n [, sep]): n copies joined by sep, LuaJIT's separator included. */
+static zx_value rep_checked(zx_value context, zx_value arguments) {
+  (void)context;
+  List list = list_of(arguments);
+  zx_value bytes = library_check_string(arguments, list, 0, "rep");
+  long long count = string_integer(arguments, list, 1, "rep");
+  zx_value separator = library_is_nil(library_argument(arguments, list, 2))
+                           ? undefined()
+                           : library_check_string(arguments, list, 2, "rep");
+  return repeat_bytes(bytes, count, separator);
+}
+
+LIBRARY_DIRECT(direct_rep, "rep", rep_checked)
+
+static zx_value string_rep(zx_value bytes, zx_value times, zx_value separator) {
+  if (is_kind(bytes, T_STRING) && is_kind(times, T_NUMBER) &&
+      library_is_nil(separator)) {
+    double count = zxv_as_number(times);
+    if (count >= -9.2e18 && count <= 9.2e18) {
+      return repeat_bytes(zxv_as_bytes(bytes), (long long)count, undefined());
+    }
+  }
+  return direct_rep_other(zxv_arguments());
 }
 
 static zx_value string_reverse(zx_value context, zx_value arguments) {
@@ -1333,7 +1364,7 @@ static zx_value string_open(zx_value context, zx_value arguments) {
   string_add(arguments, "len", zxv_callback(string_len));
   string_add(arguments, "lower", library_function("lower", string_lower));
   string_add(arguments, "match", zxv_callback(string_match));
-  string_add(arguments, "rep", library_function("rep", string_rep));
+  string_add(arguments, "rep", zxv_callback(string_rep));
   string_add(arguments, "reverse", library_function("reverse", string_reverse));
   string_add(arguments, "sub", zxv_callback(string_sub));
   string_add(arguments, "upper", library_function("upper", string_upper));
@@ -1354,7 +1385,7 @@ static void zx_module_init(void) {
   zxv_export("len", zxv_callback(string_len));
   zxv_export("lower", zxv_bind(string_lower, undefined()));
   zxv_export("match", zxv_callback(string_match));
-  zxv_export("rep", zxv_bind(string_rep, undefined()));
+  zxv_export("rep", zxv_callback(string_rep));
   zxv_export("reverse", zxv_bind(string_reverse, undefined()));
   zxv_export("sub", zxv_callback(string_sub));
   zxv_export("upper", zxv_bind(string_upper, undefined()));

@@ -125,6 +125,7 @@ string.c	pattern_capture
 string.c	pattern_check
 string.c	pattern_match
 string.c	pattern_special
+string.c	repeat_bytes
 string.c	search
 string.c	seek_set
 string.c	single_set

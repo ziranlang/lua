@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `string.rep` avoids argument packing for numeric counts and reuses repeated byte padding.
+
 - Native functions can accept Lua byte strings directly while other calls keep their text conversions.
 - Supported hosts can batch record construction, updates and sums, array fills, numeric sorts and string joins.
 
