@@ -2,9 +2,9 @@
 
 ## Unreleased
 
+- Lua avoids temporary allocations for short decimal strings, mask checks and successful assertions.
 - Lua callbacks avoid copying module paths. Native methods and new tables need fewer allocations.
 - Numeric field loops check each record layout once per row. String joins validate repeated spans in bulk.
-
 - `string.rep` avoids argument packing for numeric counts and reuses repeated byte padding.
 
 - Native functions can accept Lua byte strings directly while other calls keep their text conversions.

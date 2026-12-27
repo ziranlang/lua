@@ -864,7 +864,15 @@ static zx_value base_assert(zx_value context, zx_value arguments) {
     zxv_throw(message);
     return undefined();
   }
-  /* Every argument comes back as the results, a trailing pack expanded. */
+  /* A single result travels directly. For the common value and message
+   * pair, build the result pack without a temporary C allocation. Use the
+   * expanded list length so a trailing call still contributes every result. */
+  if (list_total(list) == 1) {
+    return value;
+  }
+  if (list_total(list) == 2) {
+    return zxv_pack(zxv_list(value, library_argument(arguments, list, 1)));
+  }
   zx_value *items = malloc(list_total(list) * sizeof *items);
   if (!items) {
     return fail("not enough memory", "", "", "");

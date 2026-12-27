@@ -80,11 +80,16 @@ static zx_value bit_bswap(zx_value context, zx_value arguments) {
 /* band, bor and bxor take one or more arguments and check every one before
  * combining them. */
 static zx_value bit_fold(zx_value arguments, int operation, const char *function) {
-  uint32_t fast[2];
-  if (bit_numbers(arguments, 2, fast)) {
-    return bit_result(operation == 0   ? fast[0] & fast[1]
-                      : operation == 1 ? fast[0] | fast[1]
-                                       : fast[0] ^ fast[1]);
+  /* Mask checks typically have two numeric operands. Keep them in local
+   * values instead of allocating an addressable scratch array per call. */
+  if (zxv_length(arguments) == 2.0) {
+    zx_value a = lua_slot(arguments, 0), b = lua_slot(arguments, 1);
+    if (zxv_is_number(a) && zxv_is_number(b)) {
+      uint32_t left = bit_of(zxv_as_number(a)), right = bit_of(zxv_as_number(b));
+      return bit_result(operation == 0   ? left & right
+                        : operation == 1 ? left | right
+                                         : left ^ right);
+    }
   }
   List list = list_of(arguments);
   unsigned count = list_total(list) ? list_total(list) : 1;
