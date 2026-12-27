@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Update numeric fields across arrays of Lua records in batches in supported hosts.
+- Supported hosts can batch record updates, array fills, numeric sorts and string joins.
 
 - Start Lua programs with only the OS functions they use and build byte strings directly from C buffers.
 
