@@ -351,8 +351,37 @@ static zx_value lua_pack(zx_value values) {
   return values;
 }
 
+/* Most text from other languages is long and plain ASCII without a NUL, whose
+ * bytes are its characters. Read it at once: asking for every character costs far
+ * more than the check. Other text answers undefined. */
+static zx_value lua_plain_bytes(zx_value value, unsigned length) {
+  if (length < 16) {
+    return zxv_undefined();
+  }
+  char *bytes = zxv_utf8(value);
+  if (!bytes) {
+    return zxv_undefined();
+  }
+  int plain = strlen(bytes) == length;
+  const unsigned *words = (const unsigned *)bytes;
+  unsigned at = 0;
+  for (; plain && at < length / 4; at++) {
+    plain = !(words[at] & 0x80808080u);
+  }
+  for (at *= 4; plain && at < length; at++) {
+    plain = (unsigned char)bytes[at] < 0x80;
+  }
+  zx_value result = plain ? zxv_bytes_from(bytes, length) : zxv_undefined();
+  free(bytes);
+  return result;
+}
+
 static zx_value lua_text_bytes(zx_value value) {
   unsigned length = (unsigned)zxv_length(value);
+  zx_value plain = lua_plain_bytes(value, length);
+  if (!zxv_equal(plain, zxv_undefined())) {
+    return plain;
+  }
   unsigned char *bytes = malloc((size_t)length * 3 + 1);
   unsigned count = 0;
   for (unsigned i = 0; i < length; i++) {
@@ -447,6 +476,10 @@ static zx_value lua_literal_bytes(zx_value value) {
     return value;
   }
   unsigned length = (unsigned)zxv_length(value);
+  zx_value plain = lua_plain_bytes(value, length);
+  if (!zxv_equal(plain, zxv_undefined())) {
+    return plain;
+  }
   unsigned char *bytes = malloc((size_t)length + 1);
   for (unsigned i = 0; i < length; i++) {
     unsigned code = (unsigned)zxv_char_code(value, (double)i);

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Longer plain text from other languages becomes Lua bytes in one step instead of one character at a time.
 - Lua avoids temporary allocations for short decimal strings, mask checks and successful assertions.
 - Lua callbacks avoid copying module paths. Native methods and new tables need fewer allocations.
 - Numeric field loops check each record layout once per row. String joins validate repeated spans in bulk.

@@ -102,6 +102,7 @@ storage.h	lua_hash_grow
 storage.h	lua_is_pack
 storage.h	lua_literal_bytes
 storage.h	lua_pack
+storage.h	lua_plain_bytes
 storage.h	lua_sequence_length
 storage.h	lua_tail_request
 storage.h	lua_text_bytes
