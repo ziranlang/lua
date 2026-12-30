@@ -1116,7 +1116,14 @@ static zx_value base_globals_entry(zx_value context, zx_value arguments) {
 
 #include "load.h"
 
+/* Only claim Lua tables. Other modules can throw arrays in the same image. */
+static zx_value base_error_text(zx_value error) {
+  return lua_is_table(error) ? library_text("(error object is not a string)")
+                             : undefined();
+}
+
 static void zx_module_init(void) {
+  zxv_error_text(zxv_callback(base_error_text));
   zxv_export("load", zxv_bind(base_load, zxv_number(1)));
   zxv_export("loadstring", zxv_bind(base_load, zxv_number(0)));
   zxv_export("loadfile", zxv_bind(base_loadfile, undefined()));

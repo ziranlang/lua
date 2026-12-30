@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Uncaught table errors print the LuaJIT diagnostic. Protected calls keep the original table.
 - Longer plain text from other languages becomes Lua bytes in one step instead of one character at a time.
 - Lua avoids temporary allocations for short decimal strings, mask checks and successful assertions.
 - Lua callbacks avoid copying module paths. Native methods and new tables need fewer allocations.
@@ -48,12 +49,10 @@
 - Native code gets every result of a Lua callback again, so `ImageData:mapPixel` works.
 - Callbacks passed to other languages return one value, and a function field such as `name` or `call` is an error again.
 - Set `_VERSION`, use Lua 5.1's default `package.path`, and bring the host provider to any project.
-- `#` and numeric indexing work on byte and number arrays from other modules again.
-- Calls with up to three arguments no longer build an argument list.
+- Small calls and common string operations skip argument lists.
 - `string.byte`, `sub`, `find` and `match` run directly, without an argument list.
 - Table reads and writes, field lookups and array access are faster.
-- Add the base, `table`, `string`, `math`, `package` and `debug` libraries as separate parts.
-- Add `xpcall`, `getfenv`, `setfenv`, `collectgarbage` and `gcinfo`.
+- Add the base, `table`, `string`, `math`, `package` and `debug` libraries, including protected calls and garbage collection controls.
 - Errors name the Lua line and function that caused them, as LuaJIT does.
 - `string.format`, `find` and `gsub` match LuaJIT in rounding, padding and error messages.
 - Zero and empty strings count as true in `string.find`'s plain option.
