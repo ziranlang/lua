@@ -2627,6 +2627,53 @@ static zx_value foreign_list(zx_value value) {
   return lua_is_table(value) ? table_array(value) : value;
 }
 
+/* A shallow view for enumeration and serialization. Sequences use zero-based
+ * indices as in foreign_read. A named key wins if both forms name the same
+ * property. Keep nested tables intact so a visitor can detect cycles. */
+static zx_value foreign_view(zx_value value) {
+  if (!lua_is_table(value)) {
+    return value;
+  }
+  zx_value key = undefined();
+  unsigned numbers = 0;
+  double largest = 0;
+  int sequence = 1;
+  for (;;) {
+    zx_value entry = zxv_table_entry(value, key);
+    if (is_nothing(entry)) {
+      break;
+    }
+    key = lua_slot(entry, 0);
+    if (is_kind(key, T_NUMBER)) {
+      double index = zxv_as_number(key);
+      numbers++;
+      sequence &= index >= 1 && floor(index) == index;
+      if (index > largest) {
+        largest = index;
+      }
+    } else if (is_kind(key, T_STRING)) {
+      sequence = 0;
+    }
+  }
+  if (sequence && numbers && largest == numbers) {
+    return table_array(value);
+  }
+  zx_value record = table_record(value);
+  key = undefined();
+  while (numbers) {
+    zx_value entry = zxv_table_entry(value, key);
+    key = lua_slot(entry, 0);
+    if (is_kind(key, T_NUMBER)) {
+      numbers--;
+      zx_value name = zxv_to_string(zxv_number(zxv_as_number(key) - 1.0));
+      if (is_nothing(zxv_get(record, name))) {
+        zxv_set(record, name, foreign_value(lua_slot(entry, 1)));
+      }
+    }
+  }
+  return record;
+}
+
 static zx_value foreign_set(zx_value object, zx_value key, zx_value value) {
   lua_table_set(object, foreign_key(key), native_value(value));
   return value;
@@ -2649,6 +2696,7 @@ static void zx_module_init(void) {
   zxv_export("foreign_get", zxv_callback(foreign_get));
   zxv_export("foreign_has", zxv_callback(foreign_has));
   zxv_export("foreign_set", zxv_callback(foreign_set));
+  zxv_export("foreign_view", zxv_callback(foreign_view));
   zxv_export("foreign_list", zxv_callback(foreign_list));
   zxv_export("for_number", zxv_callback(for_number));
   zxv_export("index", zxv_callback(index_entry));

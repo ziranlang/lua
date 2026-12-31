@@ -82,6 +82,8 @@ export declare function for_number(...args: any[]): any;
 
 export declare function foreign_list(...args: any[]): any;
 
+export declare function foreign_view(...args: any[]): any;
+
 export declare function foreign_set(...args: any[]): any;
 
 export declare function foreign_has(...args: any[]): any;
