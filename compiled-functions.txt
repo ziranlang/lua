@@ -50,6 +50,7 @@ lua.c	for_number
 lua.c	foreign_table
 lua.c	format_number
 lua.c	index_entry
+lua.c	index_other
 lua.c	inherited_field
 lua.c	is_promise
 lua.c	isnan

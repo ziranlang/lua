@@ -1432,7 +1432,7 @@ static void plain_store(zx_value table, zx_value key, zx_value value) {
 
 /* Keep the sequence length as a value. Taking a pointer to a double here
  * would allocate linear memory even on a successful table lookup. */
-static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
+static zx_value index_other(zx_value object, zx_value key, zx_value name) {
   for (int loop = 0; loop < 100; loop++) {
     zx_value handler;
     if (lua_is_table(object)) {
@@ -1455,12 +1455,6 @@ static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
         } else {
           value = field_access(object, key, at, 0, undefined());
         }
-      } else if (kind == T_NUMBER) {
-        /* The receiver is already a table. A hole still needs __index. */
-        double index = zxv_as_number(key);
-        zx_value dense = lua_slot(object, 1);
-        value = lua_dense_contains(dense, index) ? lua_slot(dense, (unsigned)index - 1)
-                                                 : zxv_table_get(object, key);
       } else {
         value = zxv_table_get(object, kind == T_STRING ? zxv_as_bytes(key) : key);
       }
@@ -1530,6 +1524,22 @@ static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
     object = handler;
   }
   return operation_error("loop in gettable", "", "", "");
+}
+
+/* Keep a present array element independent of the metatable loop. A hole
+ * still needs the original receiver and key for __index. */
+static zx_value index_entry(zx_value object, zx_value key, zx_value name) {
+  if (is_kind(key, T_NUMBER) && lua_is_table(object)) {
+    double index = zxv_as_number(key);
+    zx_value dense = lua_slot(object, 1);
+    if (lua_dense_contains(dense, index)) {
+      zx_value value = lua_slot(dense, (unsigned)index - 1);
+      if (!is_nothing(value)) {
+        return value;
+      }
+    }
+  }
+  return index_other(object, key, name);
 }
 
 /* Keep diagnostic buffers and linear-memory temporaries out of table stores. */
