@@ -132,6 +132,7 @@ string.c	seek_set
 string.c	single_set
 string.c	strchr
 string.c	string_byte
+string.c	string_case
 string.c	string_copy
 string.c	string_find
 string.c	string_format
@@ -142,7 +143,6 @@ string.c	string_range
 string.c	string_rep
 string.c	string_sub
 string.c	string_view
-string.c	tolower
 string.c	ziran_exact_digits
 string.c	zx_text_pattern_at
 string.c	zxp_class_end
