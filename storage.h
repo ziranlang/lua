@@ -308,6 +308,29 @@ static zx_value weak_handle(zx_value value) {
   return zxv_construct(constructor, zxv_list(value), constructor);
 }
 
+/* A metatable can acquire or lose __mode after attachment. Track its users
+ * weakly and compact dead handles even if Lua never requests a collection. */
+static void track_metatable_user(zx_value table) {
+  zx_value registry = zx_import("./state.c", "weak_tables");
+  zx_value handles = lua_slot(registry, 0);
+  unsigned count = (unsigned)zxv_length(handles);
+  if (count >= 256 && (lua_absent(lua_slot(registry, 1)) ||
+                       count >= zxv_as_number(lua_slot(registry, 1)))) {
+    zx_value live = zxv_array();
+    for (unsigned i = 0; i < count; i++) {
+      zx_value handle = lua_slot(handles, i);
+      if (!lua_absent(zxv_method0(handle, "deref"))) {
+        lua_store(live, zxv_length(live), handle);
+      }
+    }
+    handles = live;
+    lua_store(registry, 0, handles);
+    lua_store(registry, 1, zxv_number(256 + 2 * zxv_length(live)));
+  }
+  lua_store(handles, zxv_length(handles), weak_handle(table));
+  zxv_set(table, zxv_string("[[ziran/lua:weak]]"), zxv_boolean(1));
+}
+
 static void lua_value_set_meta(zx_value value, zx_value meta) {
   if (lua_is_proxy(value)) {
     lua_store(lua_slot(value, 0), 0, meta);
@@ -316,12 +339,8 @@ static void lua_value_set_meta(zx_value value, zx_value meta) {
   if (lua_is_table(value)) {
     lua_store(value, 4, meta);
     if (lua_is_table(meta) &&
-        !lua_absent(lua_table_get(meta, zxv_bytes_from("__mode", 6))) &&
         !zxv_truth(zxv_get(value, zxv_string("[[ziran/lua:weak]]")))) {
-      zx_value registry = zx_import("./state.c", "weak_tables");
-      zx_value handles = lua_slot(registry, 0);
-      lua_store(handles, zxv_length(handles), weak_handle(value));
-      zxv_set(value, zxv_string("[[ziran/lua:weak]]"), zxv_boolean(1));
+      track_metatable_user(value);
     }
     return;
   }

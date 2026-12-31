@@ -633,14 +633,14 @@ static void finalize_proxies(void) {
 /* Ordinary table operations use raw slots. At an explicit collection,
  * exchange only collectable entries for weak handles in a separate list.
  * Strings, numbers and booleans remain strong, as Lua 5.1 requires. */
-static void weaken_span(zx_value entries, zx_value span) {
+static void weaken_span(zx_value entries, zx_value span, zx_value hash) {
   unsigned length = (unsigned)zxv_length(span);
   for (unsigned i = 0; i < length; i++) {
     zx_value value = lua_slot(span, i);
     int kind = (int)zxv_value_type(value);
     if (kind == T_ARRAY || kind == T_OBJECT || kind == T_FUNCTION ||
         kind == T_USERDATA) {
-      zx_value entry = zxv_list(span, zxv_number(i), weak_handle(value));
+      zx_value entry = zxv_list(span, zxv_number(i), weak_handle(value), hash);
       lua_store(entries, zxv_length(entries), entry);
       lua_store(span, i, undefined());
     }
@@ -658,22 +658,33 @@ static zx_value weaken_tables(void) {
     if (is_nothing(table)) {
       continue;
     }
-    zx_value mode = zxv_table_get(lua_slot(table, 4), library_text("__mode"));
-    if (!is_kind(mode, T_STRING)) {
+    zx_value meta = lua_slot(table, 4);
+    if (!lua_is_table(meta)) {
       zxv_set(table, zxv_string("[[ziran/lua:weak]]"), undefined());
       continue;
     }
     lua_store(live, zxv_length(live), handle);
-    if (zxv_find(mode, library_text("k"), 0) >= 0) {
-      weaken_span(entries, lua_slot(table, 2));
-      lua_store(keyed, zxv_length(keyed), handle);
+    zx_value mode = zxv_table_get(meta, library_text("__mode"));
+    if (!is_kind(mode, T_STRING)) {
+      continue;
     }
-    if (zxv_find(mode, library_text("v"), 0) >= 0) {
-      weaken_span(entries, lua_slot(table, 1));
-      weaken_span(entries, lua_slot(table, 3));
+    int keys = zxv_find(mode, library_text("k"), 0) >= 0;
+    int values = zxv_find(mode, library_text("v"), 0) >= 0;
+    if (!keys && !values) {
+      continue;
+    }
+    zx_value hash = zxv_list(handle, zxv_boolean(0));
+    lua_store(keyed, zxv_length(keyed), hash);
+    if (keys) {
+      weaken_span(entries, lua_slot(table, 2), hash);
+    }
+    if (values) {
+      weaken_span(entries, lua_slot(table, 1), undefined());
+      weaken_span(entries, lua_slot(table, 3), hash);
     }
   }
   lua_store(registry, 0, live);
+  lua_store(registry, 1, zxv_number(256 + 2 * zxv_length(live)));
   return zxv_list(entries, keyed);
 }
 
@@ -682,18 +693,29 @@ static void restore_tables(zx_value work) {
   unsigned count = (unsigned)zxv_length(entries);
   for (unsigned i = 0; i < count; i++) {
     zx_value entry = lua_slot(entries, i);
-    zxv_set(lua_slot(entry, 0), lua_slot(entry, 1),
-            zxv_method0(lua_slot(entry, 2), "deref"));
+    zx_value value = zxv_method0(lua_slot(entry, 2), "deref");
+    zxv_set(lua_slot(entry, 0), lua_slot(entry, 1), value);
+    /* With __mode = "kv" both halves can disappear together, leaving
+     * an apparently empty slot in the middle of a probe chain. */
+    if (is_nothing(value) && !is_nothing(lua_slot(entry, 3))) {
+      lua_store(lua_slot(entry, 3), 1, zxv_boolean(1));
+    }
   }
   /* Removing keys can break linear probing. Reinsert surviving pairs. */
   for (unsigned i = 0; i < (unsigned)zxv_length(keyed); i++) {
-    zx_value table = zxv_method0(lua_slot(keyed, i), "deref");
+    zx_value hash = lua_slot(keyed, i);
+    if (!zxv_truth(lua_slot(hash, 1))) {
+      continue;
+    }
+    zx_value table = zxv_method0(lua_slot(hash, 0), "deref");
     if (is_nothing(table)) {
       continue;
     }
     zx_value keys = lua_slot(table, 2), values = lua_slot(table, 3);
+    /* A collected value must release its strong key, too. Rehash only
+     * when a pair was lost, preserving traversal order on live tables. */
     for (unsigned j = 0; j < (unsigned)zxv_length(keys); j++) {
-      if (lua_absent(lua_slot(keys, j)) && !lua_absent(lua_slot(values, j))) {
+      if (lua_absent(lua_slot(keys, j))) {
         lua_store(values, j, undefined());
       }
     }

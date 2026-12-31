@@ -23,7 +23,7 @@
 - Load Lua source from strings, readers, files and `package.path`, and run commands in `debug.debug`.
 
 - `debug.upvalueid` identifies shared variables and `debug.upvaluejoin` redirects a closure to another variable.
-- Explicit collection drops unreachable weak keys and values while keeping strings and live references.
+- Explicit collection honors changes to `__mode` and releases keys when weak values disappear.
 - `newproxy` supports shared metatables, `__len` and finalization during `collectgarbage`.
 - `debug.sethook` and `debug.gethook` track Lua function calls, returns and line events.
 - LuaJIT tables support overlapping `table.move` and loading `table.new` and `table.clear` through `require`.
