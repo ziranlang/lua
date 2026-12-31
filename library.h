@@ -154,6 +154,12 @@ static double library_check_number(zx_value arguments, List list, unsigned index
   return 0.0;
 }
 
+static zx_value library_number_bytes(zx_value value) {
+  char text[40];
+  format_number(zxv_as_number(value), text);
+  return library_text(text);
+}
+
 /* luaL_checklstring: bytes, or a number in its %.14g text. */
 static zx_value library_check_string(zx_value arguments, List list, unsigned index,
                                      const char *function) {
@@ -162,9 +168,7 @@ static zx_value library_check_string(zx_value arguments, List list, unsigned ind
     return zxv_as_bytes(value);
   }
   if (is_kind(value, T_NUMBER)) {
-    char text[40];
-    format_number(zxv_as_number(value), text);
-    return library_text(text);
+    return library_number_bytes(value);
   }
   return library_type_error(arguments, list, index, function, zxv_string("string"));
 }

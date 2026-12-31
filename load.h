@@ -72,7 +72,9 @@ static zx_value base_load(zx_value context, zx_value args) {
       if (library_is_nil(part)) {
         break;
       }
-      if (!is_kind(part, T_STRING)) {
+      if (is_kind(part, T_NUMBER)) {
+        part = library_number_bytes(part);
+      } else if (!is_kind(part, T_STRING)) {
         return base_values(undefined(),
                            library_text("reader function must return a string"));
       }
