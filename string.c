@@ -1359,7 +1359,9 @@ static zx_value string_open(zx_value context, zx_value arguments) {
   string_add(arguments, "find", zxv_callback(string_find));
   string_add(arguments, "dump", library_function("dump", string_dump));
   string_add(arguments, "format", library_function("format", string_format));
-  string_add(arguments, "gmatch", library_function("gmatch", string_gmatch));
+  zx_value iterator = library_function("gmatch", string_gmatch);
+  string_add(arguments, "gfind", iterator);
+  string_add(arguments, "gmatch", iterator);
   string_add(arguments, "gsub", library_function("gsub", string_gsub));
   string_add(arguments, "len", zxv_callback(string_len));
   string_add(arguments, "lower", library_function("lower", string_lower));

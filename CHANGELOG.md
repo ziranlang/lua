@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-
+- `string.gfind` aliases `string.gmatch` as in Lua 5.1.
 - Reads of existing array elements skip the metatable lookup loop.
 - Uncaught table errors print the LuaJIT diagnostic. Protected calls keep the original table.
 - Longer plain text from other languages becomes Lua bytes in one step instead of one character at a time.
