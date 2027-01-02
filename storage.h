@@ -26,6 +26,16 @@ static int lua_value_type(zx_value value) {
   return lua_is_table(value) ? T_TABLE : (int)zxv_value_type(value);
 }
 
+/* Keep the byte hash in the caller when the key type is already known. */
+#define LUA_STRING_HASH(key, hash)                                                     \
+  do {                                                                                 \
+    unsigned units = (unsigned)zxv_length(key);                                        \
+    hash = 2166136261u;                                                                \
+    for (unsigned i = 0; i < units; i++) {                                             \
+      hash = (hash ^ (unsigned)zxv_char_code(key, (double)i)) * 16777619u;             \
+    }                                                                                  \
+  } while (0)
+
 /* The hash spans retain deleted keys so next can advance after deletion. */
 static unsigned lua_key_hash(zx_value key) {
   int type = (int)zxv_value_type(key);
@@ -41,11 +51,8 @@ static unsigned lua_key_hash(zx_value key) {
     return (unsigned)fmod(whole, 4294967296.0);
   }
   if (type == T_STRING) {
-    unsigned hash = 2166136261u;
-    unsigned length = (unsigned)zxv_length(key);
-    for (unsigned i = 0; i < length; i++) {
-      hash = (hash ^ (unsigned)zxv_char_code(key, (double)i)) * 16777619u;
-    }
+    unsigned hash;
+    LUA_STRING_HASH(key, hash);
     return hash;
   }
   return (unsigned)fmod(zxv_value_id(key), 4294967296.0);
@@ -81,17 +88,27 @@ static zx_value lua_table_new(zx_value array_hint, zx_value record_hint) {
   return zxv_list(zxv_number(LUA_STORAGE_BRAND), dense, keys, values, none);
 }
 
+/* Keep the bounded probe inline for reads with an already typed key.
+ * The capacity is the miss sentinel when every slot is occupied. */
+#define LUA_HASH_SLOT(keys, key, hash, slot)                                           \
+  do {                                                                                 \
+    unsigned width = (unsigned)zxv_length(keys);                                       \
+    unsigned at = (hash) & (width - 1);                                                \
+    slot = width;                                                                      \
+    for (unsigned count = 0; count < width; count++) {                                 \
+      zx_value found = lua_slot(keys, at);                                             \
+      if (lua_absent(found) || zxv_same(found, key)) {                                 \
+        slot = at;                                                                     \
+        break;                                                                         \
+      }                                                                                \
+      at = (at + 1) & (width - 1);                                                     \
+    }                                                                                  \
+  } while (0)
+
 static unsigned lua_hash_slot(zx_value keys, zx_value key, unsigned hash) {
-  unsigned capacity = (unsigned)zxv_length(keys);
-  unsigned slot = hash & (capacity - 1);
-  for (unsigned count = 0; count < capacity; count++) {
-    zx_value found = lua_slot(keys, slot);
-    if (lua_absent(found) || zxv_same(found, key)) {
-      return slot;
-    }
-    slot = (slot + 1) & (capacity - 1);
-  }
-  return capacity;
+  unsigned slot;
+  LUA_HASH_SLOT(keys, key, hash, slot);
+  return slot;
 }
 
 /* Dense storage has at most one million slots. Check the bounds before

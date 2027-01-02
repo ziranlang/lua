@@ -1455,8 +1455,17 @@ static zx_value index_other(zx_value object, zx_value key, zx_value name) {
         } else {
           value = field_access(object, key, at, 0, undefined());
         }
+      } else if (kind == T_STRING) {
+        /* Substrings already carry bytes. Probe the live keys directly, without
+         * another table check or a second dispatch on the key type. */
+        zx_value bytes = zxv_as_bytes(key), keys = lua_slot(object, 2);
+        unsigned hash, slot;
+        LUA_STRING_HASH(bytes, hash);
+        LUA_HASH_SLOT(keys, bytes, hash, slot);
+        value = slot < (unsigned)zxv_length(keys) ? lua_slot(lua_slot(object, 3), slot)
+                                                  : undefined();
       } else {
-        value = zxv_table_get(object, kind == T_STRING ? zxv_as_bytes(key) : key);
+        value = zxv_table_get(object, key);
       }
       if (!is_nothing(value)) {
         return value;
