@@ -810,6 +810,16 @@ static zx_value base_select(zx_value context, zx_value arguments) {
   return result;
 }
 
+/* Copy raw slots, including nil holes, into an independent result pack.
+ * The caller proves the entire one-based interval is in dense storage. */
+static zx_value unpack_dense(zx_value dense, unsigned first, unsigned last) {
+  zx_value result = zxv_array();
+  for (unsigned i = first - 1; i < last; i++) {
+    zxv_append(result, lua_slot(dense, i));
+  }
+  return zxv_pack(result);
+}
+
 /* unpack(t [, i [, j]]): raw reads, at most what Lua 5.1's C stack allows. */
 static zx_value unpack_checked(zx_value context, zx_value arguments) {
   (void)context;
@@ -831,6 +841,12 @@ static zx_value unpack_checked(zx_value context, zx_value arguments) {
   long long count = last - first + 1;
   if (count <= 0 || count + (long long)list_total(list) > 8000) {
     return library_error("too many results to unpack");
+  }
+  if (kind == FOREIGN_NONE && first >= 1) {
+    zx_value dense = lua_slot(table, 1);
+    if ((double)last <= zxv_length(dense)) {
+      return unpack_dense(dense, (unsigned)first, (unsigned)last);
+    }
   }
   zx_value *items = malloc((size_t)count * sizeof *items);
   if (!items) {
@@ -855,11 +871,7 @@ static zx_value base_unpack(zx_value table, zx_value first, zx_value last) {
     /* Without a hole at its end, the dense part is the whole sequence, unless
      * the next index follows elsewhere. */
     if (count > 0.0 && count < 8000.0 && zxv_table_length(table) == count) {
-      zx_value result = zxv_array();
-      for (unsigned i = 0; i < (unsigned)count; i++) {
-        zxv_append(result, lua_slot(dense, i));
-      }
-      return zxv_pack(result);
+      return unpack_dense(dense, 1, (unsigned)count);
     }
   }
   return base_unpack_other(zxv_arguments());

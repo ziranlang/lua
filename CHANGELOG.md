@@ -2,7 +2,7 @@
 
 ## Unreleased
 - `string.gfind` aliases `string.gmatch` as in Lua 5.1.
-- Lua reads existing array elements and looks up byte string keys faster.
+- Lua reads array elements, unpacks array ranges and looks up byte string keys faster.
 - Uncaught table errors print the LuaJIT diagnostic. Protected calls keep the original table.
 - Longer plain text from other languages becomes Lua bytes in one step instead of one character at a time.
 - Lua avoids temporary allocations for short decimal strings, mask checks and successful assertions.
